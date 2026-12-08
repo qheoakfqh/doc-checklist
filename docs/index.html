@@ -177,6 +177,13 @@ input:focus,select:focus{border-color:var(--accent)}
 #xl td.n{text-align:right}
 #xl td.f{background:#f3f4f6;color:#555}
 #xl td.ed{background:#fff3b0;outline:2px solid #f5c400;outline-offset:-2px}
+#xl .xb{position:relative}
+#xl .pgd{display:flex;align-items:center;gap:8px;color:#8a93a3;font-size:12px;font-weight:700;margin:14px 0 6px}
+#xl .pgd::before,#xl .pgd::after{content:"";flex:1;border-top:1px dashed #c9ced6}
+.rng{display:flex;flex-direction:column;gap:8px}
+.rng label{display:flex;align-items:center;gap:8px;font-weight:600;margin:0}
+.rng input[type=radio]{width:20px;height:20px;flex:none}
+.rng input.rgp{flex:1;min-width:0;padding:8px 10px;font-size:16px}
 #xl .dw{max-width:760px;margin:0 auto;padding:14px 12px 40px;color:#111;font-size:15px;line-height:1.6}
 #xl .dp{padding:4px 6px;border-radius:4px;white-space:pre-wrap;word-break:break-all;min-height:1.6em;cursor:pointer}
 #xl .dp:active{background:#eef3ff}
@@ -329,7 +336,7 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
         if (d.type === "hello") r = { state: "done", res: { pc: "DESKTOP-현장", ver: "2.0", printers: ["사무실 프린터", "현장 복합기 (2층)"], def: "사무실 프린터", allow: true, files: 1234 } };
         else if (d.type === "search") { const q = d.q.replace(/\s/g, ""); const it = files.filter(n => n.replace(/\s/g, "").includes(q) || q === "전체").map((n, k) => ({ n, p: "C:\\Users\\USER\\Documents\\현장서류\\" + n, t: T[n.split(".").pop()], m: Date.now() - k * 86400000, d: "C:\\Users\\USER\\Documents\\현장서류" })).filter(x => d.t === "all" || x.t === d.t);
           r = { state: "done", msg: it.length + "개 찾음", res: { items: it, total: it.length } }; }
-        else if (d.type === "print") { r = { state: "working", msg: "PC에서 인쇄 준비 중…" }; cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
+        else if (d.type === "print") { window.__lastCmd = d; r = { state: "working", msg: "PC에서 인쇄 준비 중…" }; cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
           setTimeout(() => { cmds[id] = { ...cmds[id], state: "done", msg: `🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` }; watchers[id]?.(cmds[id]); }, 1200); return; }
         else if (d.type === "xlread") { const wb = { sheets: [{ name: "장비계획", merges: [[1, 1, 1, 4]], colw: [145, 70, 70, 90], more: false, rows: [
             [{ v: "100톤 장비계획서", k: "s" }, null, null, null], [{ v: "항목", k: "s" }, { v: "값", k: "s" }, { v: "비고", k: "s" }, { v: "날짜", k: "s" }],
@@ -339,9 +346,10 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
           mockBlobs["mx-0"] = JSON.stringify(wb); r = { state: "done", res: { blob: "mx", parts: 1, name: "x.xlsx" } }; }
         else if (d.type === "docread") { const hw = d.path.endsWith(".hwp");
           const doc = hw ? { kind: "hwp", blocks: [{ type: "p", id: "0,0", t: "고위험작업 계획서", }, { type: "p", id: "0,1", t: "현장: 평택 P5" }, { type: "box", paras: [{ id: "3,0", t: "작업명" }, { id: "4,0", t: "철골 설치" }, { id: "5,0", t: "작업일" }, { id: "6,0", t: "2026.12.09" }] }, { type: "p", id: "0,2", t: "" }] }
-            : { kind: "word", blocks: [{ type: "p", id: "1", t: "1톤 장비계획서", al: 1, b: 1 }, { type: "p", id: "2", t: "작업일: 2026.12.09" }, { type: "table", rows: [[[{ id: "3", t: "항목" }], [{ id: "4", t: "내용" }]], [[{ id: "5", t: "중량" }], [{ id: "6", t: "12.5t\n(추정)" }]]] }, { type: "p", id: "7", t: "", ro: 1 }, { type: "p", id: "8", t: "작성자: 장경수", al: 2 }] };
+            : { kind: "word", blocks: [{ type: "p", id: "1", t: "1톤 장비계획서", al: 1, b: 1, pg: 1 }, { type: "p", id: "2", t: "작업일: 2026.12.09", pg: 1 },
+                ...Array.from({ length: 40 }, (_, k) => ({ type: "p", id: String(100 + k), t: `본문 ${k + 1}번째 문단입니다.`, pg: 1 + Math.floor(k / 10) })), { type: "table", rows: [[[{ id: "3", t: "항목" }], [{ id: "4", t: "내용" }]], [[{ id: "5", t: "중량" }], [{ id: "6", t: "12.5t\n(추정)" }]]] }, { type: "p", id: "7", t: "", ro: 1 }, { type: "p", id: "8", t: "작성자: 장경수", al: 2 }] };
           mockBlobs["md-0"] = JSON.stringify(doc); r = { state: "done", res: { blob: "md", parts: 1, name: "x" } }; }
-        else if (d.type === "docprint") { window.__lastCmd = d; r = { state: "done", msg: `💾 PC에 저장했어요: x_폰수정_261208_190000${d.path.slice(d.path.lastIndexOf("."))}${d.print ? `\n🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` : ""}` }; }
+        else if (d.type === "docprint") { window.__lastCmd = d; if (d.pages) { r = { state: "done", msg: `🖨 인쇄 보냈어요 · ${d.pages}쪽` }; cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]); return; } r = { state: "done", msg: `💾 PC에 저장했어요: x_폰수정_261208_190000${d.path.slice(d.path.lastIndexOf("."))}${d.print ? `\n🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` : ""}` }; }
         else if (d.type === "xlprint") { window.__lastCmd = d; r = { state: "done", msg: `💾 PC에 저장했어요: 장비허가서 양식_폰수정_261208_190000.xlsx${d.print ? `\n🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` : ""}` }; }
         else if (d.type === "fetchfile") { const b64 = btoa(unescape(encodeURIComponent("TEST FILE " + d.path))); mockBlobs["mf-0"] = b64; r = { state: "done", res: { blob: "mf", parts: 1, name: d.path.split("\\").pop(), size: 20 } }; window.__lastCmd = d; }
         else if (d.type === "putfile") { window.__lastCmd = d; window.__lastBlob = Object.keys(mockBlobs).filter(k => k.startsWith(d.blob)).sort().map(k => mockBlobs[k]).join("");
@@ -851,17 +859,20 @@ async function pcPrint(f) {
     <select id="ppr">${printers.length ? printers.map(p => `<option value="${esc(p)}" ${p === info.def ? "selected" : ""}>${esc(p)}${p === info.def ? " (기본)" : ""}</option>`).join("")
       : `<option value="">PC 기본 프린터</option>`}</select>
     ${f.t === "image" ? `<div class="pinfo">사진은 PC의 그림판으로 인쇄해요.</div>` : ""}
+    ${["word", "excel", "hwp"].includes(f.t) ? rangeHtml(0) + `<div class="pinfo">페이지를 지정하면 PC가 ${f.t === "excel" ? "엑셀" : f.t === "word" ? "워드" : "한글"}로 열어서 그 쪽만 뽑아요 (20초쯤)</div>` : ""}
     <div class="row"><button class="btn" data-x>취소</button><button class="btn pri1" data-ok>인쇄</button></div>`,
     (el, close) => {
       let n = 1;
       el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
+      rangeWire(el);
       $("[data-x]", el).onclick = () => close(null);
-      $("[data-ok]", el).onclick = () => close({ copies: n, printer: $("#ppr", el).value });
+      $("[data-ok]", el).onclick = () => { const pages = $("#rgp", el) ? rangeRead(el, 0) : ""; if (pages === null) return;
+        close({ copies: n, printer: $("#ppr", el).value, pages }); };
     });
   if (!opt) return;
   PC.busy[f.p] = "print"; pcDraw();
   toast("PC로 인쇄 요청을 보냈어요…");
-  const r = await sendCmd({ type: "print", path: f.p, copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer },
+  const r = await sendCmd({ type: "print", path: f.p, copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer, pages: opt.pages },
     { onWork: m => toast(m || "PC에서 인쇄 준비 중…") });
   delete PC.busy[f.p]; pcDraw();
   if (r.state === "done") toast(r.msg || "🖨 인쇄 보냈어요");
@@ -1360,6 +1371,7 @@ async function xlPrint() {
     <div class="pfn">📊 ${esc(XL.f.n)}<br><small style="font-weight:500">${XL.edits.size ? `고친 칸 ${XL.edits.size}개 반영` : "고친 칸 없음 (원본 그대로)"}</small></div>
     <label>인쇄 범위</label>
     <select id="xsc"><option value="sheet">이 시트만 (${esc(sh.name)})</option>${XL.data.sheets.length > 1 ? `<option value="all">전체 시트</option>` : ""}</select>
+    ${rangeHtml(0)}
     <label>매수</label>
     <div class="cnt"><button data-d="-1">−</button><b id="pcn">1</b><button data-d="1">＋</button></div>
     <label>프린터</label>
@@ -1372,13 +1384,15 @@ async function xlPrint() {
       el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
       $("#xonly", el).onchange = e => { $("[data-ok]", el).textContent = e.target.checked ? "저장" : "인쇄"; };
       $("[data-x]", el).onclick = () => close(null);
-      $("[data-ok]", el).onclick = () => close({ copies: n, printer: $("#ppr", el).value, scope: $("#xsc", el).value, print: !$("#xonly", el).checked });
+      rangeWire(el);
+      $("[data-ok]", el).onclick = () => { const pages = rangeRead(el, 0); if (pages === null) return;
+        close({ copies: n, printer: $("#ppr", el).value, scope: $("#xsc", el).value, print: !$("#xonly", el).checked, pages }); };
     });
   if (!opt) return;
   const btn = $('#xl [data-x="print"]'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin">⏳</span> 보내는 중'; }
   toast(opt.print ? "PC로 인쇄 요청을 보냈어요…" : "PC로 저장 요청을 보냈어요…");
   const r = await sendCmd({ type: "xlprint", path: XL.f.p, edits: [...XL.edits.values()], sheet: sh.name, scope: opt.scope,
-    copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer, print: opt.print },
+    copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer, print: opt.print, pages: opt.pages },
     { wait: 30000, onWork: m => toast(m || "PC 엑셀에서 고치는 중…") });
   if (btn) { btn.disabled = false; btn.textContent = "🖨 인쇄"; }
   if (r.state === "done") {
@@ -1389,6 +1403,34 @@ async function xlPrint() {
   else confirmBox("⚠ " + (r.msg || "인쇄하지 못했어요"), "확인");
 }
 
+
+/* ---- 인쇄 범위 (전체 / 현재 페이지 / 5-10 지정) ---- */
+const PAGES_RE = /^\s*\d+\s*([-~]\s*\d+\s*)?(,\s*\d+\s*([-~]\s*\d+\s*)?)*$/;
+function rangeHtml(cur) {
+  return `<label>인쇄할 페이지</label><div class="rng">
+    <label><input type="radio" name="rg" value="all" checked> 전체</label>
+    ${cur ? `<label><input type="radio" name="rg" value="cur"> 현재 페이지 (${cur}쪽)</label>` : ""}
+    <label><input type="radio" name="rg" value="custom"> 지정 <input class="rgp" id="rgp" placeholder="예: 5-10 또는 1,3,5-7" inputmode="text"></label></div>
+    <div class="pinfo" id="rgerr" style="color:var(--danger)"></div>`;
+}
+function rangeWire(el) {
+  const inp = $("#rgp", el); if (!inp) return;
+  inp.addEventListener("focus", () => { el.querySelector('input[name=rg][value=custom]').checked = true; });
+}
+function rangeRead(el, cur) {   // → "" (전체) / "5-10" / null (잘못 씀)
+  const v = (el.querySelector("input[name=rg]:checked") || {}).value || "all";
+  if (v === "all") return "";
+  if (v === "cur") return String(cur);
+  const t = $("#rgp", el).value.trim();
+  if (!t || !PAGES_RE.test(t)) { $("#rgerr", el).textContent = "⚠ 페이지를 5-10 이나 1,3,5-7 처럼 써 주세요"; $("#rgp", el).focus(); return null; }
+  return t.replace(/\s/g, "").replace(/~/g, "-");
+}
+function curPage() {   // 문서 뷰어에서 지금 보고 있는 쪽
+  const xb = $("#xl .xb"); if (!xb) return 0;
+  let pg = 0;
+  for (const d of document.querySelectorAll("#xl .pgd")) { if (d.offsetTop - xb.scrollTop <= 90) pg = +d.dataset.pg; else break; }
+  return pg || (document.querySelector("#xl .pgd") ? 1 : 0);
+}
 /* ---- 워드·한글 자체 뷰어: 폰에서 글자 고치기 → PC 워드·한글로 인쇄 ---- */
 const progOf = f => (f.t === "hwp" ? "한글" : "워드");
 async function dvOpen(f) {
@@ -1418,8 +1460,11 @@ function dvShow() {
   let el = $("#xl");
   if (!el) { el = document.createElement("div"); el.id = "xl"; document.body.appendChild(el); history.pushState({ xl: 1 }, ""); el.addEventListener("click", xlClick); }
   const n = XL.edits.size;
-  let h = "";
+  let h = "", lastPg = 0;
+  const firstPg = b => b.type === "p" ? b.pg : b.type === "table" ? (b.rows.flat(2)[0] || {}).pg : b.type === "box" ? (b.paras[0] || {}).pg : 0;
   for (const b of XL.data.blocks) {
+    const pg = firstPg(b);
+    if (pg && pg > lastPg) { h += `<div class="pgd" data-pg="${pg}">${pg}쪽</div>`; lastPg = pg; }
     if (b.type === "p") h += dvPara(b);
     else if (b.type === "table") h += `<table class="dt">${b.rows.map(row => `<tr>${row.map(cell => `<td>${cell.map(dvPara).join("") || "&nbsp;"}</td>`).join("")}</tr>`).join("")}</table>`;
     else if (b.type === "box") {
@@ -1461,9 +1506,10 @@ async function dvClick(e) {
   const sc = $("#xl .xb"), sy = sc.scrollTop; dvShow(); $("#xl .xb").scrollTop = sy;
 }
 async function dvPrint() {
-  const info = PC.info || {}, printers = info.printers || [], prog = XL.data.kind === "hwp" ? "한글" : "워드";
+  const info = PC.info || {}, printers = info.printers || [], prog = XL.data.kind === "hwp" ? "한글" : "워드", cur = curPage();
   const opt = await modal(`<h3>🖨 PC ${prog}로 인쇄</h3>
     <div class="pfn">${esc(XL.f.n)}<br><small style="font-weight:500">${XL.edits.size ? `고친 곳 ${XL.edits.size}개 반영` : "고친 곳 없음 (원본 그대로)"}</small></div>
+    ${rangeHtml(cur)}
     <label>매수</label>
     <div class="cnt"><button data-d="-1">−</button><b id="pcn">1</b><button data-d="1">＋</button></div>
     <label>프린터</label>
@@ -1476,13 +1522,15 @@ async function dvPrint() {
       el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
       $("#xonly", el).onchange = e => { $("[data-ok]", el).textContent = e.target.checked ? "저장" : "인쇄"; };
       $("[data-x]", el).onclick = () => close(null);
-      $("[data-ok]", el).onclick = () => close({ copies: n, printer: $("#ppr", el).value, print: !$("#xonly", el).checked });
+      rangeWire(el);
+      $("[data-ok]", el).onclick = () => { const pages = rangeRead(el, cur); if (pages === null) return;
+        close({ copies: n, printer: $("#ppr", el).value, print: !$("#xonly", el).checked, pages }); };
     });
   if (!opt) return;
   const btn = $('#xl [data-x="print"]'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin">⏳</span> 보내는 중'; }
   toast(opt.print ? "PC로 인쇄 요청을 보냈어요…" : "PC로 저장 요청을 보냈어요…");
   const r = await sendCmd({ type: "docprint", path: XL.f.p, edits: [...XL.edits.values()], copies: opt.copies,
-    printer: opt.printer === info.def ? "" : opt.printer, print: opt.print },
+    printer: opt.printer === info.def ? "" : opt.printer, print: opt.print, pages: opt.pages },
     { wait: 30000, onWork: m => toast(m || `PC ${prog}에서 고치는 중…`) });
   if (btn) { btn.disabled = false; btn.textContent = "🖨 인쇄"; }
   if (r.state === "done") { XL.edits = new Map(); xlClose(); await confirmBox(r.msg || "다 됐어요", "확인"); if (PC.q) pcSearch(); }

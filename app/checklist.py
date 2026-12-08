@@ -1576,6 +1576,9 @@ class RemoteJobs:
                 copies = 1
             edits = [e for e in (d.get("edits") or []) if isinstance(e, dict)][:3000]
             printer, want_print = str(d.get("printer") or ""), bool(d.get("print", True))
+            pages, _ = parse_pages(d.get("pages"))
+            if d.get("pages") and not pages:
+                return self.reply(i, "error", "페이지를 5-10 이나 1,3,5-7 처럼 써 주세요.")
             stem = os.path.splitext(name)[0]
             new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
             new_name = os.path.basename(new_path)
@@ -1592,7 +1595,7 @@ class RemoteJobs:
                         if swap and not set_default_printer(printer):
                             return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
                         try:
-                            ok, err = doc_apply(path, new_path, edits, want_print, copies)
+                            ok, err = doc_apply(path, new_path, edits, want_print, copies, pages)
                         finally:
                             if swap:
                                 set_default_printer(default)
@@ -1604,7 +1607,7 @@ class RemoteJobs:
                                       norm(os.path.dirname(new_path))))
                     msg = f"💾 PC에 저장했어요: {new_name}"
                     if want_print:
-                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부"
+                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부" + (f" · {pages}쪽" if pages else "")
                     self.reply(i, "done", msg)
                 except Exception as e:
                     log_error(traceback.format_exc())
@@ -1663,6 +1666,9 @@ class RemoteJobs:
             edits = [xl_edit_value(e) for e in (d.get("edits") or []) if isinstance(e, dict)][:2000]
             printer, want_print = str(d.get("printer") or ""), bool(d.get("print", True))
             scope, sheet = ("all" if d.get("scope") == "all" else "sheet"), str(d.get("sheet") or "")
+            pages, segs = parse_pages(d.get("pages"))
+            if d.get("pages") and not pages:
+                return self.reply(i, "error", "페이지를 5-10 이나 1,3,5-7 처럼 써 주세요.")
             stem = os.path.splitext(name)[0]
             new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
             new_name = os.path.basename(new_path)
@@ -1680,7 +1686,8 @@ class RemoteJobs:
                             return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
                         try:
                             ok, err = xl_job({"src": path, "dst": new_path, "fmt": XL_FMT[ext], "edits": edits,
-                                              "print": want_print, "copies": copies, "scope": scope, "sheet": sheet})
+                                              "print": want_print, "copies": copies, "scope": scope, "sheet": sheet,
+                                              "segs": segs or []})
                         finally:
                             if swap:
                                 set_default_printer(default)
@@ -1692,7 +1699,7 @@ class RemoteJobs:
                                       norm(os.path.dirname(new_path))))
                     msg = f"💾 PC에 저장했어요: {new_name}"
                     if want_print:
-                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부"
+                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부" + (f" · {pages}쪽" if pages else "")
                     self.reply(i, "done", msg)
                 except Exception as e:
                     log_error(traceback.format_exc())
@@ -1784,9 +1791,15 @@ class RemoteJobs:
             except (TypeError, ValueError):
                 copies = 1
             printer = str(d.get("printer") or "")
-            self.log(who, f"인쇄 {copies}부 {printer or '(기본 프린터)'}", path)
-            app.toast(f"📱 {who} 님이 폰에서 인쇄: {name} ({copies}부)", 4000)
-            self.reply(i, "working", "PC에서 인쇄 준비 중…")
+            pages, segs = parse_pages(d.get("pages"))
+            ext = os.path.splitext(path)[1].lower()
+            if d.get("pages") and not pages:
+                return self.reply(i, "error", "페이지를 5-10 이나 1,3,5-7 처럼 써 주세요.")
+            if pages and ext not in DOC_EXT and ext not in XL_FMT:
+                return self.reply(i, "error", "페이지 지정 인쇄는 워드·엑셀·한글 파일만 돼요.")
+            self.log(who, f"인쇄 {copies}부 {printer or '(기본 프린터)'}" + (f" {pages}쪽" if pages else ""), path)
+            app.toast(f"📱 {who} 님이 폰에서 인쇄: {name} ({copies}부" + (f", {pages}쪽" if pages else "") + ")", 4000)
+            self.reply(i, "working", "PC에서 인쇄 준비 중…" + (" (쪽 지정은 20초쯤 걸려요)" if pages else ""))
             sent = []
 
             def done(ok, msg):
@@ -1794,8 +1807,29 @@ class RemoteJobs:
                     sent.append(1)
                     self.reply(i, "done" if ok else "error", msg)
 
+            def ranged_print():              # 쪽 지정: 원래 프로그램으로 열어서 그 쪽만 인쇄 (저장 안 함)
+                names, default = list_printers()
+                target = printer or default
+                swap = bool(printer and printer != default and printer in names)
+                with PRINT_LOCK:
+                    if swap and not set_default_printer(printer):
+                        return done(False, f"'{printer}' 프린터로 바꾸지 못했어요")
+                    try:
+                        if ext in XL_FMT:
+                            ok, err = xl_job({"src": path, "dst": "", "fmt": XL_FMT[ext], "edits": [], "print": True,
+                                              "copies": copies, "scope": "all", "sheet": "", "segs": segs})
+                        else:
+                            ok, err = doc_apply(path, None, [], True, copies, pages)
+                    finally:
+                        if swap:
+                            set_default_printer(default)
+                done(ok, f"🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부 · {pages}쪽" if ok
+                     else f"인쇄하지 못했어요.\n({err})")
+
             def job():
                 try:
+                    if pages:
+                        return ranged_print()
                     print_file(path, printer, copies, done)
                 except Exception as e:
                     log_error(traceback.format_exc())
@@ -2149,8 +2183,10 @@ try {
   }
   if ($j.dst) { $wb.SaveAs([string]$j.dst, [int]$j.fmt) }
   if ($j.print) {
-    if ($j.scope -eq 'all') { [void]$wb.PrintOut([Type]::Missing, [Type]::Missing, [int]$j.copies) }
-    else { [void]$wb.Worksheets.Item([string]$j.sheet).PrintOut([Type]::Missing, [Type]::Missing, [int]$j.copies) }
+    $target = $wb
+    if ($j.scope -ne 'all' -and $j.sheet) { $target = $wb.Worksheets.Item([string]$j.sheet) }
+    if ($j.segs) { foreach ($sg in $j.segs) { [void]$target.PrintOut([int]$sg[0], [int]$sg[1], [int]$j.copies) } }
+    else { [void]$target.PrintOut([Type]::Missing, [Type]::Missing, [int]$j.copies) }
   }
   'OK'
 } catch { 'ERR ' + $_.Exception.Message }
@@ -2247,6 +2283,7 @@ try {
       $st = $r.Start
       foreach ($tb in $tbls) { if ($st -ge $tb[0] -and $st -lt $tb[1]) { try { $c = $r.Cells.Item(1); $o.tb = $tb[2]; $o.r = $c.RowIndex; $o.c = $c.ColumnIndex } catch {}; break } }
       try { $o.al = [int]$p.Alignment } catch {}
+      try { $o.pg = [int]$r.Information(3) } catch {}
       try { if ($r.Font.Bold -eq -1) { $o.b = 1 } } catch {}
       [void]$out.Add($o)
     }
@@ -2262,7 +2299,10 @@ try {
       $r.Text = [string]$e.v
     }
     if ($j.dst) { $doc.SaveAs2([string]$j.dst, [int]$j.fmt) }
-    if ($j.print) { $doc.PrintOut($false, $false, 0, '', '', '', 0, [int]$j.copies) }
+    if ($j.print) {
+      if ($j.pages) { $doc.PrintOut($false, $false, 4, '', '', '', 0, [int]$j.copies, [string]$j.pages) }
+      else { $doc.PrintOut($false, $false, 0, '', '', '', 0, [int]$j.copies) }
+    }
   }
   'OK'
 } catch { 'ERR ' + $_.Exception.Message }
@@ -2281,7 +2321,7 @@ try {
   if (-not $hwp.Open([string]$j.src, '', 'forceopen:true;versionwarning:false;suspendpassword:true')) { throw '한글에서 파일을 열지 못했어요' }
   if ($j.mode -eq 'read') {
     [void]$hwp.InitScan(7, 0x77, 0, 0, -1, -1)
-    $order = New-Object System.Collections.ArrayList; $map = @{}; $n = 0
+    $order = New-Object System.Collections.ArrayList; $map = @{}; $pgs = @{}; $n = 0
     while ($true) {
       $txt = ''
       $st = $hwp.GetText([ref]$txt)
@@ -2290,13 +2330,16 @@ try {
       $l = 0; $pa = 0; $po = 0
       [void]$hwp.GetPos([ref]$l, [ref]$pa, [ref]$po)
       $k = "$l,$pa"
-      if (-not $map.ContainsKey($k)) { $map[$k] = ''; [void]$order.Add($k) }
+      if (-not $map.ContainsKey($k)) {
+        $map[$k] = ''; [void]$order.Add($k)
+        try { $pgs[$k] = [int]$hwp.XHwpDocuments.Active_XHwpDocument.XHwpDocumentInfo.CurrentPage + 1 } catch {}
+      }
       if ($st -eq 2 -or $st -eq 3) { $map[$k] += [string]$txt }
       $n++; if ($n -gt 50000 -or $order.Count -gt [int]$j.max) { break }
     }
     $hwp.ReleaseScan()
     $out = New-Object System.Collections.ArrayList
-    foreach ($k in $order) { $a = $k.Split(','); [void]$out.Add(@{ l = [int]$a[0]; p = [int]$a[1]; t = $map[$k] }) }
+    foreach ($k in $order) { $a = $k.Split(','); $o = @{ l = [int]$a[0]; p = [int]$a[1]; t = $map[$k] }; if ($pgs.ContainsKey($k)) { $o.pg = $pgs[$k] }; [void]$out.Add($o) }
     ConvertTo-Json -InputObject @($out) -Compress -Depth 4 | Set-Content -LiteralPath ([string]$j.out) -Encoding UTF8
   } else {
     foreach ($e in $j.edits) {
@@ -2316,6 +2359,10 @@ try {
       $pp = $hwp.HParameterSet.HPrint
       [void]$hwp.HAction.GetDefault('Print', $pp.HSet)
       $pp.NumCopy = [int]$j.copies
+      if ($j.pages) {
+        try { $pp.Range = $hwp.PrintRange('Custom') } catch { $pp.Range = 4 }
+        $pp.RangeCustom = [string]$j.pages
+      }
       [void]$hwp.HAction.Execute('Print', $pp.HSet)
       Start-Sleep -Seconds 3
     }
@@ -2394,6 +2441,8 @@ def doc_read(path):
             para["b"] = 1
         if it.get("al") in (1, 2):
             para["al"] = it["al"]
+        if isinstance(it.get("pg"), int) and it["pg"] > 0:
+            para["pg"] = it["pg"]
         if kind == "word" and it.get("tb"):
             tb = tables.get(it["tb"])
             if tb is None:
@@ -2416,7 +2465,24 @@ def doc_read(path):
     return {"kind": kind, "blocks": blocks, "more": len(raw) >= DOC_MAX_PARAS}
 
 
-def doc_apply(path, dst, edits, want_print, copies):
+def parse_pages(text):
+    """'5-10, 12' → ('5-10,12', [[5,10],[12,12]]) / 비었거나 잘못되면 (None, None)"""
+    t = str(text or "").replace(" ", "").replace("~", "-")
+    if not t:
+        return None, None
+    segs = []
+    for part in t.split(","):
+        a, _, b = part.partition("-")
+        if not a.isdigit() or (b and not b.isdigit()):
+            return None, None
+        x, y = int(a), int(b or a)
+        if x < 1 or y < x or y > 9999:
+            return None, None
+        segs.append([x, y])
+    return ",".join(f"{x}-{y}" if x != y else str(x) for x, y in segs), segs
+
+
+def doc_apply(path, dst, edits, want_print, copies, pages=None):
     ext = os.path.splitext(path)[1].lower()
     kind, fmt = DOC_EXT[ext]
     clean = []
@@ -2437,7 +2503,7 @@ def doc_apply(path, dst, edits, want_print, copies):
         ensure_hwp_module()
     return ps_job(WORD_PS if kind == "word" else HWP_PS,
                   {"mode": "apply", "src": path, "dst": dst, "fmt": fmt, "edits": clean,
-                   "print": want_print, "copies": copies})
+                   "print": want_print, "copies": copies, "pages": pages or ""})
 
 
 # ================================================================ 데이터
@@ -5328,7 +5394,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.5"
+VERSION = "3.6"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
