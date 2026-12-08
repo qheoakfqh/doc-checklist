@@ -1872,6 +1872,34 @@ def _xl_num_text(v, fmt_code, is_date):
     return f"{x:.10g}"
 
 
+XL_REF_RE = None
+
+
+def xl_shift_formula(fx, dr, dc):
+    """공유 수식: 기준 칸의 수식을 dr행 dc열만큼 옮긴 칸의 수식으로 ($ 붙은 건 그대로)"""
+    import re
+    global XL_REF_RE
+    if XL_REF_RE is None:
+        XL_REF_RE = re.compile(r"(?<![A-Za-z_\d.$])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![\d(A-Za-z_])")
+
+    def one(m):
+        c_abs, col, r_abs, row = m.groups()
+        r, c = int(row), 0
+        for ch in col:
+            c = c * 26 + ord(ch) - 64
+        if not r_abs:
+            r += dr
+        if not c_abs:
+            c += dc
+        if r < 1 or c < 1:
+            return "#REF!"
+        return f"{c_abs}{col_name(c)}{r_abs}{r}"
+    parts = fx.split('"')                     # 따옴표 안 글자는 건드리지 않음
+    for k in range(0, len(parts), 2):
+        parts[k] = XL_REF_RE.sub(one, parts[k])
+    return '"'.join(parts)
+
+
 def xlsx_read(path):
     """xlsx 파일 → 폰 뷰어에 보낼 내용 {sheets: [{name, rows, merges, colw, more}]}"""
     import zipfile
@@ -1917,6 +1945,7 @@ def xlsx_read(path):
         if root is None:
             continue
         cells, max_r, max_c = {}, 0, 0
+        shared_f = {}                          # 공유 수식 기준 {si: (수식, 행, 열)}
         sd = root.find(XL_NS + "sheetData")
         for row in (sd if sd is not None else []):
             for c in row.findall(XL_NS + "c"):
@@ -1939,16 +1968,45 @@ def xlsx_read(path):
                     text = v.text or ""
                 elif t == "b" and v is not None:
                     text = "TRUE" if v.text == "1" else "FALSE"
-                elif v is not None and v.text is not None:
+                raw, code, is_date = None, "", False
+                if t in (None, "n", "d") and v is not None and v.text is not None:
                     code, is_date = fmt_of(int(c.get("s") or 0))
                     text, kind = _xl_num_text(v.text, code, is_date), ("d" if is_date else "n")
+                    try:
+                        raw = float(v.text)
+                    except ValueError:
+                        raw = None
+                elif t is None and v is None and f is not None:
+                    code, is_date = fmt_of(int(c.get("s") or 0))
+                fx = None
+                if f is not None:
+                    if f.get("t") == "shared" and f.get("si") is not None:
+                        si = f.get("si")
+                        if f.text:
+                            shared_f[si] = (f.text, r, col)
+                            fx = f.text
+                        elif si in shared_f:
+                            base, br, bc = shared_f[si]
+                            fx = xl_shift_formula(base, r - br, col - bc)
+                    else:
+                        fx = f.text
                 if not text and f is None:
                     continue
                 if r > XL_MAX_ROWS or col > XL_MAX_COLS:
                     continue
                 cell = {"v": text, "k": kind}
+                if raw is not None:
+                    cell["x"] = raw
+                if code and code.lower() != "general":
+                    cell["nf"] = code
+                if is_date:
+                    cell["dt"] = 1
+                if t == "b" and v is not None:
+                    cell["b"] = 1
                 if f is not None:
                     cell["f"] = 1
+                    if fx:
+                        cell["fx"] = fx
                 cells[(r, col)] = cell
                 max_r, max_c = max(max_r, r), max(max_c, col)
         merges = []
@@ -4957,7 +5015,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.3"
+VERSION = "3.4"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 

@@ -177,6 +177,8 @@ input:focus,select:focus{border-color:var(--accent)}
 #xl td.n{text-align:right}
 #xl td.f{background:#f3f4f6;color:#555}
 #xl td.ed{background:#fff3b0;outline:2px solid #f5c400;outline-offset:-2px}
+#xl td.rc{background:#dbeafe;color:#1565c0;font-weight:700}
+#xl td.fu{background:repeating-linear-gradient(45deg,#f3f4f6,#f3f4f6 6px,#e9ebee 6px,#e9ebee 12px)}
 #xl td.c{cursor:pointer}
 #xl .xn{padding:8px 12px;font-size:12px;color:var(--muted);background:var(--panel);border-top:1px solid var(--line)}
 textarea.xv{width:100%;box-sizing:border-box;min-height:90px;font-size:17px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--input);color:var(--text)}
@@ -321,8 +323,9 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
           setTimeout(() => { cmds[id] = { ...cmds[id], state: "done", msg: `🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` }; watchers[id]?.(cmds[id]); }, 1200); return; }
         else if (d.type === "xlread") { const wb = { sheets: [{ name: "장비계획", merges: [[1, 1, 1, 4]], colw: [145, 70, 70, 90], more: false, rows: [
             [{ v: "100톤 장비계획서", k: "s" }, null, null, null], [{ v: "항목", k: "s" }, { v: "값", k: "s" }, { v: "비고", k: "s" }, { v: "날짜", k: "s" }],
-            [{ v: "중량", k: "s" }, { v: "12.5", k: "n" }, { v: "1-2", k: "s" }, { v: "2026-12-09", k: "d" }], [{ v: "반경", k: "s" }, { v: "1,234,567", k: "n" }, null, null],
-            [null, { v: "25", k: "n", f: 1 }, null, null]] }, { name: "서명", merges: [], colw: [64, 64], rows: [[null, null], [null, { v: "작성자", k: "s" }]] }] };
+            [{ v: "중량", k: "s" }, { v: "12.5", k: "n", x: 12.5 }, { v: "1-2", k: "s" }, { v: "2026-12-09", k: "d", x: 46365, dt: 1 }], [{ v: "반경", k: "s" }, { v: "1,234,567", k: "n", x: 1234567, nf: "#,##0" }, null, null],
+            [{ v: "두 배", k: "s" }, { v: "25", k: "n", f: 1, fx: "B3*2", x: 25 }, null, null], [{ v: "합계", k: "s" }, { v: "1,234,592", k: "n", f: 1, fx: "SUM(B3:B5)", x: 1234604.5, nf: "#,##0" }, null, null],
+            [{ v: "판정", k: "s" }, { v: "정상", k: "s", f: 1, fx: 'IF(B3>13,"초과","정상")' }, null, null], [{ v: "찾기", k: "s" }, { v: "7", k: "n", f: 1, fx: "VLOOKUP(1,A1:B2,2,FALSE)", x: 7 }, null, null]] }, { name: "서명", merges: [], colw: [64, 64], rows: [[null, null], [null, { v: "작성자", k: "s" }]] }] };
           mockBlobs["mx-0"] = JSON.stringify(wb); r = { state: "done", res: { blob: "mx", parts: 1, name: "x.xlsx" } }; }
         else if (d.type === "xlprint") { window.__lastCmd = d; r = { state: "done", msg: `💾 PC에 저장했어요: 장비허가서 양식_폰수정_261208_190000.xlsx${d.print ? `\n🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` : ""}` }; }
         else if (d.type === "fetchfile") { const b64 = btoa(unescape(encodeURIComponent("TEST FILE " + d.path))); mockBlobs["mf-0"] = b64; r = { state: "done", res: { blob: "mf", parts: 1, name: d.path.split("\\").pop(), size: 20 } }; window.__lastCmd = d; }
@@ -973,8 +976,238 @@ async function pcSend(f) {
   finally { delete PC.busy[f.p]; pcDraw(); }
 }
 
+/* ---- 엑셀 수식 계산기 (폰에서 실시간 계산용, 자주 쓰는 수식만) ---- */
+const XLC = (() => {
+  class XErr { constructor(c) { this.c = c; } toString() { return this.c; } }
+  const E = c => new XErr(c), isErr = v => v instanceof XErr;
+  class Unsupported extends Error {}
+  const colNum = s => { let c = 0; for (const ch of s.toUpperCase()) c = c * 26 + ch.charCodeAt(0) - 64; return c; };
+
+  // ---------- 글자 쪼개기
+  function tokenize(src) {
+    const t = []; let i = 0;
+    const isD = ch => ch >= "0" && ch <= "9";
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === " " || ch === "\n" || ch === "\t") { i++; continue; }
+      if (ch === '"') { let j = i + 1, s = ""; while (j < src.length) { if (src[j] === '"') { if (src[j + 1] === '"') { s += '"'; j += 2; continue; } break; } s += src[j++]; } t.push({ t: "str", v: s }); i = j + 1; continue; }
+      if (isD(ch) || (ch === "." && isD(src[i + 1]))) { const m = src.slice(i).match(/^\d*\.?\d+(?:[eE][+-]?\d+)?|^\d+\./); t.push({ t: "num", v: parseFloat(m[0]) }); i += m[0].length; continue; }
+      if (ch === "'") { const j = src.indexOf("'!", i + 1); if (j < 0) throw new Unsupported("sheet"); const sh = src.slice(i + 1, j).replace(/''/g, "'"); i = j + 2; const m = src.slice(i).match(/^\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?/); if (!m) throw new Unsupported("ref"); t.push({ t: "ref", sh, v: m[0] }); i += m[0].length; continue; }
+      const two = src.slice(i, i + 2);
+      if (["<>", "<=", ">="].includes(two)) { t.push({ t: "op", v: two }); i += 2; continue; }
+      if ("+-*/^&=<>%".includes(ch)) { t.push({ t: "op", v: ch }); i++; continue; }
+      if (ch === "(" || ch === ")" || ch === "," || ch === ";") { t.push({ t: ch === ";" ? "," : ch }); i++; continue; }
+      const m = src.slice(i).match(/^\$?[A-Za-z]{1,3}\$?\d+(?![A-Za-z0-9_(!.])/) || src.slice(i).match(/^[A-Za-z_ㄱ-힝][A-Za-z0-9_.ㄱ-힝]*/);
+      if (m) {
+        let w = m[0]; i += w.length;
+        if (src[i] === "!") { i++; const r = src.slice(i).match(/^\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?/); if (!r) throw new Unsupported("ref"); t.push({ t: "ref", sh: w, v: r[0] }); i += r[0].length; continue; }
+        if (src[i] === "(") { t.push({ t: "fn", v: w.toUpperCase().replace(/^_XLFN\./, "") }); continue; }
+        if (/^\$?[A-Za-z]{1,3}\$?\d+$/.test(w)) {
+          if (src[i] === ":") { const r = src.slice(i + 1).match(/^\$?[A-Za-z]{1,3}\$?\d+/); if (r) { w += ":" + r[0]; i += 1 + r[0].length; } }
+          t.push({ t: "ref", sh: null, v: w }); continue;
+        }
+        const up = w.toUpperCase();
+        if (up === "TRUE" || up === "FALSE") { t.push({ t: "bool", v: up === "TRUE" }); continue; }
+        throw new Unsupported("name " + w);
+      }
+      if (ch === "#") { const m2 = src.slice(i).match(/^#[A-Z0-9\/]+[!?]?/); if (m2) { t.push({ t: "err", v: m2[0] }); i += m2[0].length; continue; } }
+      throw new Unsupported("char " + ch);
+    }
+    return t;
+  }
+
+  // ---------- 식 만들기 (우선순위: 비교 < & < +- < */ < ^ < 단항 < %)
+  function parse(src) {
+    const tk = tokenize(src); let p = 0;
+    const peek = () => tk[p], next = () => tk[p++];
+    const isOp = (...v) => peek() && peek().t === "op" && v.includes(peek().v);
+    function cmp() { let a = cat(); while (isOp("=", "<>", "<", ">", "<=", ">=")) { const o = next().v; a = { k: "bin", o, a, b: cat() }; } return a; }
+    function cat() { let a = add(); while (isOp("&")) { next(); a = { k: "bin", o: "&", a, b: add() }; } return a; }
+    function add() { let a = mul(); while (isOp("+", "-")) { const o = next().v; a = { k: "bin", o, a, b: mul() }; } return a; }
+    function mul() { let a = pow(); while (isOp("*", "/")) { const o = next().v; a = { k: "bin", o, a, b: pow() }; } return a; }
+    function pow() { let a = una(); while (isOp("^")) { next(); a = { k: "bin", o: "^", a, b: una() }; } return a; }
+    function una() { if (isOp("-")) { next(); return { k: "neg", a: una() }; } if (isOp("+")) { next(); return una(); } return pct(); }
+    function pct() { let a = prim(); while (isOp("%")) { next(); a = { k: "bin", o: "/", a, b: { k: "lit", v: 100 } }; } return a; }
+    function prim() {
+      const x = next(); if (!x) throw new Unsupported("end");
+      if (x.t === "num" || x.t === "str" || x.t === "bool") return { k: "lit", v: x.v };
+      if (x.t === "err") return { k: "lit", v: E(x.v) };
+      if (x.t === "ref") return { k: "ref", sh: x.sh, v: x.v };
+      if (x.t === "(") { const e = cmp(); if (!peek() || peek().t !== ")") throw new Unsupported(")"); next(); return e; }
+      if (x.t === "fn") {
+        next(); const args = [];
+        if (peek() && peek().t === ")") { next(); return { k: "fn", n: x.v, args }; }
+        while (true) { args.push(peek() && (peek().t === "," || peek().t === ")") ? { k: "lit", v: null } : cmp()); const y = next(); if (!y) throw new Unsupported("args"); if (y.t === ")") break; if (y.t !== ",") throw new Unsupported("args"); }
+        return { k: "fn", n: x.v, args };
+      }
+      throw new Unsupported("tok");
+    }
+    const e = cmp(); if (p < tk.length) throw new Unsupported("rest"); return e;
+  }
+
+  // ---------- 값 바꾸기
+  const num = v => { if (isErr(v)) throw v; if (v === null || v === undefined || v === "") return 0; if (typeof v === "boolean") return v ? 1 : 0; if (typeof v === "number") return v;
+    const n = Number(String(v).replace(/,/g, "").trim()); if (String(v).trim() !== "" && !isNaN(n)) return n; throw E("#VALUE!"); };
+  const str = v => { if (isErr(v)) throw v; if (v === null || v === undefined) return ""; if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+    if (typeof v === "number") return String(Math.round(v * 1e10) / 1e10); return String(v); };
+  const bool = v => { if (isErr(v)) throw v; if (typeof v === "boolean") return v; if (typeof v === "number") return v !== 0; if (v === null || v === "") return false;
+    const u = String(v).toUpperCase(); if (u === "TRUE") return true; if (u === "FALSE") return false; throw E("#VALUE!"); };
+  const flat = args => { const out = []; for (const a of args) Array.isArray(a) ? out.push(...a.flat()) : out.push(a); return out; };
+  const nums = args => { const out = []; for (const a of args) { if (Array.isArray(a)) { for (const v of a.flat()) { if (isErr(v)) throw v; if (typeof v === "number") out.push(v); } } else out.push(num(a)); } return out; };
+  const rnd = (x, d, mode) => { const f = Math.pow(10, d), y = x * f; const r = mode === "up" ? Math.sign(y) * Math.ceil(Math.abs(y) - 1e-9) : mode === "down" ? Math.sign(y) * Math.floor(Math.abs(y) + 1e-9) : Math.sign(y) * Math.round(Math.abs(y) + 1e-9); return r / f; };
+  const LAZY = { IF: 1, IFERROR: 1, AND: 0, OR: 0 };
+  const FN = {
+    SUM: a => nums(a).reduce((s, x) => s + x, 0),
+    AVERAGE: a => { const n = nums(a); if (!n.length) throw E("#DIV/0!"); return n.reduce((s, x) => s + x, 0) / n.length; },
+    MIN: a => { const n = nums(a); return n.length ? Math.min(...n) : 0; },
+    MAX: a => { const n = nums(a); return n.length ? Math.max(...n) : 0; },
+    COUNT: a => flat(a).filter(v => typeof v === "number").length,
+    COUNTA: a => flat(a).filter(v => v !== null && v !== "").length,
+    COUNTBLANK: a => flat(a).filter(v => v === null || v === "").length,
+    PRODUCT: a => nums(a).reduce((s, x) => s * x, 1),
+    ROUND: a => rnd(num(a[0]), num(a[1] ?? 0)), ROUNDUP: a => rnd(num(a[0]), num(a[1] ?? 0), "up"), ROUNDDOWN: a => rnd(num(a[0]), num(a[1] ?? 0), "down"),
+    TRUNC: a => rnd(num(a[0]), num(a[1] ?? 0), "down"), INT: a => Math.floor(num(a[0])), ABS: a => Math.abs(num(a[0])),
+    MOD: a => { const d = num(a[1]); if (!d) throw E("#DIV/0!"); const x = num(a[0]); return x - d * Math.floor(x / d); },
+    POWER: a => Math.pow(num(a[0]), num(a[1])), SQRT: a => { const x = num(a[0]); if (x < 0) throw E("#NUM!"); return Math.sqrt(x); }, PI: () => Math.PI,
+    CEILING: a => { const s = num(a[1] ?? 1); return s ? Math.ceil(num(a[0]) / s - 1e-9) * s : 0; }, FLOOR: a => { const s = num(a[1] ?? 1); return s ? Math.floor(num(a[0]) / s + 1e-9) * s : 0; },
+    AND: a => flat(a).every(v => bool(v)), OR: a => flat(a).some(v => bool(v)), NOT: a => !bool(a[0]),
+    CONCATENATE: a => flat(a).map(str).join(""), CONCAT: a => flat(a).map(str).join(""),
+    LEN: a => str(a[0]).length, LEFT: a => str(a[0]).slice(0, a[1] == null ? 1 : num(a[1])), RIGHT: a => { const s = str(a[0]), n = a[1] == null ? 1 : num(a[1]); return n ? s.slice(-n) : ""; },
+    MID: a => str(a[0]).substr(num(a[1]) - 1, num(a[2])), TRIM: a => str(a[0]).trim().replace(/\s+/g, " "), UPPER: a => str(a[0]).toUpperCase(), LOWER: a => str(a[0]).toLowerCase(),
+    VALUE: a => num(a[0]), N: a => (typeof a[0] === "number" ? a[0] : 0),
+    SUMIF: a => { const rng = a[0].flat(), sum = (a[2] || a[0]).flat(), ok = crit(a[1]); let s = 0; rng.forEach((v, i) => { if (ok(v) && typeof sum[i] === "number") s += sum[i]; }); return s; },
+    COUNTIF: a => { const ok = crit(a[1]); return a[0].flat().filter(ok).length; },
+  };
+  function crit(c) {
+    if (typeof c === "number") return v => v === c;
+    const m = String(c).match(/^(<>|<=|>=|<|>|=)?(.*)$/), op = m[1] || "=", rhs = m[2], rn = Number(rhs);
+    const isN = rhs !== "" && !isNaN(rn);
+    return v => {
+      if (isN && typeof v === "number") return { "=": v === rn, "<>": v !== rn, "<": v < rn, ">": v > rn, "<=": v <= rn, ">=": v >= rn }[op];
+      const a = String(v ?? "").toLowerCase(), b = rhs.toLowerCase();
+      if (op === "=") return a === b; if (op === "<>") return a !== b; return false;
+    };
+  }
+
+  // ---------- 계산
+  function ev(n, ctx) {
+    switch (n.k) {
+      case "lit": return n.v;
+      case "neg": return -num(ev(n.a, ctx));
+      case "ref": return ctx.ref(n.sh, n.v);
+      case "bin": {
+        const a = ev(n.a, ctx), b = ev(n.b, ctx); const o = n.o;
+        if (Array.isArray(a) || Array.isArray(b)) throw new Unsupported("array op");
+        if (o === "&") return str(a) + str(b);
+        if ("+-*/^".includes(o)) { const x = num(a), y = num(b);
+          if (o === "+") return x + y; if (o === "-") return x - y; if (o === "*") return x * y; if (o === "/") { if (!y) throw E("#DIV/0!"); return x / y; } return Math.pow(x, y); }
+        if (isErr(a)) throw a; if (isErr(b)) throw b;
+        let x = a ?? "", y = b ?? ""; if (x === "" && typeof y === "number") x = 0; if (y === "" && typeof x === "number") y = 0;
+        if (typeof x === "string" && typeof y === "string") { x = x.toLowerCase(); y = y.toLowerCase(); }
+        return { "=": x === y, "<>": x !== y, "<": x < y, ">": x > y, "<=": x <= y, ">=": x >= y }[o];
+      }
+      case "fn": {
+        const f = n.n;
+        if (f === "IF") { const c = bool(scalar(ev(n.args[0], ctx))); const br = c ? n.args[1] : n.args[2]; return br ? ev(br, ctx) ?? 0 : c; }
+        if (f === "IFERROR") { try { const v = scalar(ev(n.args[0], ctx)); if (isErr(v)) throw v; return v; } catch (e) { if (isErr(e)) return ev(n.args[1], ctx); throw e; } }
+        if (!FN[f]) throw new Unsupported("fn " + f);
+        const args = n.args.map(a => ev(a, ctx));
+        return FN[f](args);
+      }
+    }
+  }
+  const scalar = v => (Array.isArray(v) ? v[0]?.[0] ?? null : v);
+
+  // 통합 계산: sheets(폰 뷰어 데이터) + edits → {키: 값}
+  function compute(sheets, getInput) {
+    const byName = {}; sheets.forEach(s => { byName[s.name.toLowerCase()] = s; });
+    const cache = new Map(), busy = new Set(), parsed = new Map();
+    function cellVal(sh, r, c) {
+      const key = sh.name + "!" + r + ":" + c;
+      if (cache.has(key)) return cache.get(key);
+      const cell = (sh.rows[r - 1] || [])[c - 1];
+      let v;
+      const inp = getInput(sh.name, r, c);
+      if (inp !== undefined) v = inp;
+      else if (!cell) v = null;
+      else if (cell.f) {
+        if (busy.has(key)) throw new Unsupported("cycle");
+        if (!cell.fx) throw new Unsupported("nofx");
+        busy.add(key);
+        try {
+          let tree = parsed.get(cell.fx); if (!tree) { tree = parse(cell.fx); parsed.set(cell.fx, tree); }
+          const res = ev(tree, { ref: (s2, ref) => refVal(s2 ? byName[s2.toLowerCase()] : sh, ref) });
+          v = scalar(res);
+          if (v === null) v = 0;
+        } catch (e) { if (isErr(e)) v = e; else throw e; }
+        finally { busy.delete(key); }
+      } else v = cell.x !== undefined ? cell.x : cell.b ? cell.v === "TRUE" : cell.v;
+      cache.set(key, v);
+      return v;
+    }
+    function refVal(sh, ref) {
+      if (!sh) throw new Unsupported("sheet");
+      const [a, b] = ref.replace(/\$/g, "").split(":");
+      const p = x => { const m = x.match(/^([A-Za-z]+)(\d+)$/); return [+m[2], colNum(m[1])]; };
+      const [r1, c1] = p(a);
+      const lim = r => { if (r > 400) throw new Unsupported("range"); };
+      if (!b) { lim(r1); return cellVal(sh, r1, c1); }
+      const [r2, c2] = p(b); lim(r2);
+      const out = [];
+      for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r++) { const row = []; for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c++) row.push(cellVal(sh, r, c)); out.push(row); }
+      return out;
+    }
+    const res = new Map();  // "시트!A1" → {v} 또는 {u: 계산 못 함}
+    for (const sh of sheets) sh.rows.forEach((row, ri) => row.forEach((cell, ci) => {
+      if (!cell || !cell.f) return;
+      const k = sh.name + "!" + colOf(ci + 1) + (ri + 1);
+      try { res.set(k, { v: cellVal(sh, ri + 1, ci + 1) }); } catch (e) { res.set(k, { u: 1 }); }
+    }));
+    return res;
+  }
+  const colOf = n => { let s = ""; while (n) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
+
+  // 표시 (엑셀 서식 흉내)
+  function fmt(v, cell) {
+    if (isErr(v)) return v.c;
+    if (v === null || v === undefined) return "";
+    if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+    if (typeof v !== "number") return String(v);
+    const code = (cell && cell.nf || "").toLowerCase();
+    if (cell && cell.dt) { const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v * 86400000)), p = n => String(n).padStart(2, "0");
+      return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}` + (v % 1 ? ` ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}` : ""); }
+    const sec = code.split(";")[0];
+    const dec = sec.includes(".") ? (sec.split(".")[1].match(/^[0#]+/) || [""])[0].length : 0;
+    if (sec.includes("%")) return (v * 100).toFixed(dec) + "%";
+    if (sec.includes("#,##0")) return v.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    if (/0\.0/.test(sec)) return v.toFixed(Math.min(dec, 6));
+    if (Number.isInteger(v) && Math.abs(v) < 1e15) return String(v);
+    return String(parseFloat(v.toPrecision(10)));
+  }
+  // 폰에서 입력한 글자 → 계산용 값
+  function inputValue(text, cell) {
+    const t = String(text).trim();
+    if (t === "") return null;
+    if (cell && cell.dt) { const m = t.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/); if (m) return (Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000; }
+    const c = t.replace(/,/g, "");
+    if (/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?%?$/i.test(c)) return c.endsWith("%") ? parseFloat(c) / 100 : parseFloat(c);
+    return text;
+  }
+  return { compute, fmt, inputValue, parse };
+})();
+
 /* ---- 엑셀 자체 뷰어: 폰에서 칸 고치기 → PC 엑셀로 인쇄 ---- */
-const XL = { f: null, data: null, si: 0, edits: new Map() };
+const XL = { f: null, data: null, si: 0, edits: new Map(), base: new Map(), calc: new Map() };
+const cellAt = (sh, r, c) => (sh.rows[r - 1] || [])[c - 1];
+function xlCompute(extra) {   // 고친 칸(+입력 중인 칸)으로 수식 다시 계산
+  const shByName = Object.fromEntries(XL.data.sheets.map(s => [s.name, s]));
+  return XLC.compute(XL.data.sheets, (sn, r, c) => {
+    const k = sn + "!" + colName(c) + r;
+    const ed = extra && extra.k === k ? extra : XL.edits.get(k);
+    return ed ? XLC.inputValue(ed.v, cellAt(shByName[sn], r, c)) : undefined;
+  });
+}
+const sameVal = (a, b) => (a && b && !a.u && !b.u) ? (typeof a.v === "number" && typeof b.v === "number" ? Math.abs(a.v - b.v) < 1e-9 : String(a.v) === String(b.v)) : !!a === !!b && (!a || a.u === b.u);
 const colName = n => { let s = ""; while (n) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
 
 async function fetchBlobText(blob, parts) {
@@ -996,6 +1229,9 @@ async function xlOpen(f) {
     }
     const data = JSON.parse(await fetchBlobText(r.res.blob, r.res.parts));
     Object.assign(XL, { f, data, si: 0, edits: new Map() });
+    try { XL.base = xlCompute(); } catch { XL.base = new Map(); }
+    XL.calc = XL.base;
+    document.querySelectorAll(".toast").forEach(t => t.remove());
     xlShow();
   } catch (e) { confirmBox("⚠ 열지 못했어요: " + (e.message || e), "확인"); }
   finally { delete PC.busy[f.p]; pcDraw(); }
@@ -1024,9 +1260,14 @@ function xlShow() {
       if (covered.has(r + ":" + c)) continue;
       const cell = row[c - 1], ref = colName(c) + r, key = sh.name + "!" + ref, ed = XL.edits.get(key);
       const sp = span[r + ":" + c], attrs = sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : "";
-      const v = ed ? ed.v : (cell ? cell.v : ""), formula = cell && cell.f;
-      const cls = [formula ? "f" : "c", ed ? "ed" : "", cell && (cell.k === "n") && !ed ? "n" : ""].join(" ");
-      h += `<td class="${cls}"${attrs} data-r="${ref}">${esc(v)}</td>`;
+      let v = ed ? ed.v : (cell ? cell.v : ""), formula = cell && cell.f, extra = "";
+      if (formula && XL.edits.size) {
+        const now = XL.calc.get(key), was = XL.base.get(key);
+        if (now && now.u) extra = " fu";
+        else if (now && !sameVal(now, was)) { v = XLC.fmt(now.v, cell); extra = " rc"; }
+      }
+      const cls = [formula ? "f" : "c", ed ? "ed" : "", cell && (cell.k === "n" || cell.x !== undefined) && !ed ? "n" : ""].join(" ") + extra;
+      h += `<td class="${cls}"${attrs} data-r="${ref}"${extra === " fu" ? ' title="인쇄할 때 PC 엑셀이 계산해요"' : ""}>${esc(v)}</td>`;
     }
     h += `</tr>`;
   });
@@ -1035,7 +1276,7 @@ function xlShow() {
     <div class="xs">${XL.data.sheets.length > 1 ? XL.data.sheets.map((s, i) => `<button data-x="sheet" data-i="${i}" class="${i === XL.si ? "on" : ""}">${esc(s.name)}</button>`).join("") : ""}
       <span class="xe">${n ? `고친 칸 <b>${n}개</b>` : "칸을 누르면 고칠 수 있어요"}</span></div>
     <div class="xb">${h}</div>
-    <div class="xn">회색 칸은 수식이라 고칠 수 없어요 · 인쇄하면 PC 엑셀이 원본 서식 그대로 뽑고, "이름_폰수정_날짜"로 따로 저장해요${sh.more ? " · 400줄까지만 보여요" : ""}</div>`;
+    <div class="xn">회색 칸은 수식 · <span style="color:#1565c0;font-weight:700">파란 칸</span>은 고친 값으로 다시 계산된 칸 · 인쇄하면 PC 엑셀이 원본 서식 그대로 뽑고, "이름_폰수정_날짜"로 따로 저장해요${sh.more ? " · 400줄까지만 보여요" : ""}</div>`;
 }
 
 async function xlClick(e) {
@@ -1056,9 +1297,24 @@ async function xlClick(e) {
   const v = await modal(`<h3>${esc(sh.name)} · ${ref}</h3>
     ${XL.edits.has(key) ? `<div class="pinfo" style="margin-top:0">원래 값: ${esc(orig) || "(빈칸)"}</div>` : ""}
     <textarea class="xv" id="xv">${esc(cur)}</textarea>
+    <div class="pinfo" id="xprev" style="white-space:pre-line;color:#1565c0;font-weight:700"></div>
     <div class="row">${XL.edits.has(key) ? `<button class="btn" data-u>원래대로</button>` : ""}<button class="btn" data-x>취소</button><button class="btn pri1" data-ok>확인</button></div>`,
     (el, close) => {
       const t = $("#xv", el); setTimeout(() => { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }, 50);
+      const prev = () => {   // 입력하는 동안 바뀌는 수식 칸 미리 보기
+        let calc; try { calc = xlCompute({ k: key, v: t.value }); } catch { return; }
+        const lines = [];
+        for (const [k2, now] of calc) {
+          const old = XL.calc.get(k2); if (sameVal(now, old) || now.u) continue;
+          const [sn, rf] = [k2.slice(0, k2.lastIndexOf("!")), k2.slice(k2.lastIndexOf("!") + 1)];
+          const m2 = rf.match(/^([A-Z]+)(\d+)$/); let c2 = 0; for (const ch of m2[1]) c2 = c2 * 26 + ch.charCodeAt(0) - 64;
+          const cl = cellAt(XL.data.sheets.find(x => x.name === sn), +m2[2], c2);
+          const shown = o => o && !o.u ? XLC.fmt(o.v, cl) : (cl ? cl.v : "");
+          lines.push(`${sn === sh.name ? "" : sn + "!"}${rf}: ${shown(old)} → ${shown(now)}`);
+        }
+        $("#xprev", el).textContent = lines.length ? "🔄 같이 바뀌는 칸\n" + lines.slice(0, 8).join("\n") + (lines.length > 8 ? `\n… 외 ${lines.length - 8}칸` : "") : "";
+      };
+      t.addEventListener("input", prev);
       $("[data-ok]", el).onclick = () => close({ v: t.value });
       $("[data-x]", el).onclick = () => close(null);
       const u = $("[data-u]", el); if (u) u.onclick = () => close({ undo: true });
@@ -1066,6 +1322,7 @@ async function xlClick(e) {
   if (!v) return;
   if (v.undo || v.v === orig) XL.edits.delete(key);
   else XL.edits.set(key, { s: sh.name, r: ref, v: v.v, k: cell ? cell.k : "s", empty: !cell || orig === "" ? 1 : 0 });
+  try { XL.calc = xlCompute(); } catch { XL.calc = XL.base; }
   const scroll = $("#xl .xb"), sx = scroll.scrollLeft, sy = scroll.scrollTop;
   xlShow(); const nb = $("#xl .xb"); nb.scrollLeft = sx; nb.scrollTop = sy;
 }
