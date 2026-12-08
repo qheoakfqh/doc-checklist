@@ -560,7 +560,7 @@ function renderShell() {
   $("#footBtn").onclick = () => S.view === "done" ? clearHistory() : archiveAllDone();
   $("#foldBar").onclick = e => { const b = e.target.closest("[data-fold]"); if (b) foldAll(b.dataset.fold === "1"); };
   $("#cards").addEventListener("click", onCardClick);
-  if (PCONLY) { S.view = "pc"; $("#main").classList.add("pconly"); $(".ttl").textContent = "🖥 사무실 PC 문서"; setTimeout(pcEnter, 200); }
+  if (PCONLY) { S.view = "pc"; $("#main").classList.add("pconly"); $(".ttl").textContent = "🖥 사무실 PC 문서"; }
 }
 
 /* ---------------------------------------------------------------- 카드 동작 */
@@ -779,7 +779,14 @@ const FICON = { word: "📄", excel: "📊", ppt: "📙", pdf: "📕", image: "�
 const PC = { st: "idle", info: null, helloAt: 0, q: "", t: "all", items: null, msg: "", searching: false, busy: {} };
 
 // PC에 요청을 보내고 답을 기다림 → {state: done|error|timeout, msg, res}
-function sendCmd(data, { wait = 20000, onWork } = {}) {
+function sendCmd(data, opts = {}) {
+  return (async () => {   // 인터넷 연결(DB)이 아직이면 잠깐 기다림
+    for (let k = 0; !DB && k < 75; k++) await new Promise(r => setTimeout(r, 200));
+    if (!DB) return { state: "timeout" };
+    try { return await sendCmd0(data, opts); } catch (e) { return { state: "error", msg: "요청을 보내지 못했어요: " + (e?.code || e?.message || e) }; }
+  })();
+}
+function sendCmd0(data, { wait = 20000, onWork } = {}) {
   return new Promise(resolve => {
     const id = DB.cmd({ ...data, by: S.user.name, at: Date.now(), state: "new" });
     let timer, unsub = () => {};
@@ -803,6 +810,7 @@ async function pcHello() {
   return PC.st === "ok";
 }
 function pcEnter() { if (PC.st !== "checking" && (PC.st !== "ok" || Date.now() - PC.helloAt > 60000)) pcHello(); }
+window.addEventListener("online", () => { if (S.view === "pc" && PC.st === "none") pcHello(); });
 
 async function pcSearch() {
   const q = ($("#pq")?.value || "").trim(); if (!q) return $("#pq")?.focus();
@@ -827,6 +835,7 @@ function pcDraw() {
   else if (PC.st === "ok") st = `<div class="pcst ok">🟢 PC 연결됨 · ${esc(i.pc || "PC")} · 문서 ${(i.files ?? 0).toLocaleString()}개${i.def ? ` · 기본 프린터: ${esc(i.def)}` : ""}${
       i.allow === false ? `<br><span style="color:var(--danger)">⚠ PC 프로그램에서 '폰에서 검색·인쇄·열기 허용'이 꺼져 있어요</span>` : ""}</div>`;
   else if (PC.st === "none") st = `<div class="pcst bad">🔴 PC가 응답하지 않아요.<br>PC가 켜져 있고, PC 체크리스트 프로그램(2.0 이상)이 실행 중이며 ☁ 연동됨 상태인지 확인해 주세요.<button data-a="hello">다시 확인</button></div>`;
+  else if (!DB) st = `<div class="pcst"><span class="spin">⏳</span> 인터넷 연결 중…</div>`;
   else st = `<div class="pcst">PC 연결을 확인하려면 <button data-a="hello">확인</button></div>`;
   let list = "";
   if (PC.searching) list = `<div class="pinfo"><span class="spin">⏳</span> PC에서 찾는 중…</div>`;
@@ -1570,11 +1579,15 @@ async function start() {
   render();
   try {
     const ws = await hashCode(S.user.code);
+    if (MOCK && /[?&]slow=1/.test(location.search)) await new Promise(r => setTimeout(r, 2500));   // 시험용: 느린 연결
     DB = MOCK ? connectMock(ws) : await connectReal(ws);
   } catch (e) {
-    $("#cards").innerHTML = `<div class="msg">연결하지 못했어요.<br>${esc(e?.code || e?.message || e)}<br><br>인터넷 연결을 확인하고 새로고침해 주세요.</div>`;
+    const msg = `<div class="msg">연결하지 못했어요.<br>${esc(e?.code || e?.message || e)}<br><br>인터넷 연결을 확인하고 새로고침해 주세요.</div>`;
+    $("#cards").innerHTML = msg;
+    if (PCONLY && $("#pcView")) $("#pcView").innerHTML = msg;
     return;
   }
+  if (PCONLY || S.view === "pc") pcEnter();
   const onErr = e => { $("#cards").innerHTML = `<div class="msg">불러오지 못했어요.<br>${esc(e?.code || e?.message)}</div>`; };
   DB.sub("templates", list => { S.templates = list; S.loaded.templates = true; render(); S.redrawSettings?.(); }, onErr);
   DB.sub("tasks", list => {
