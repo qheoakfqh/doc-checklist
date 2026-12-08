@@ -157,6 +157,7 @@ input:focus,select:focus{border-color:var(--accent)}
 .pfn{font-weight:800;word-break:break-all;background:var(--chip);border-radius:8px;padding:10px;font-size:14px}
 .spin{display:inline-block;animation:sp 1s linear infinite}
 .mact{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.pconly .tabs,.pconly .foot,.pconly #foldBar,.pconly #allOk,.pconly #cards,.pconly #setBtn,.pconly a.hb{display:none!important}
 /* 엑셀 자체 뷰어 */
 #xl{position:fixed;inset:0;z-index:45;background:var(--bg);display:flex;flex-direction:column}
 #xl .xh{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
@@ -370,6 +371,7 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
 const cmds = {}, watchers = {}, mockBlobs = {};
 
 /* ---------------------------------------------------------------- 상태 */
+const PCONLY = /[?&]pc=1/.test(location.search);   // 현장 툴킷 안에서 'PC 문서'만 보여 줄 때
 const S = {
   user: store.get("user"),       // {code, name}
   templates: [], tasks: [], loaded: { templates: false, tasks: false },
@@ -558,6 +560,7 @@ function renderShell() {
   $("#footBtn").onclick = () => S.view === "done" ? clearHistory() : archiveAllDone();
   $("#foldBar").onclick = e => { const b = e.target.closest("[data-fold]"); if (b) foldAll(b.dataset.fold === "1"); };
   $("#cards").addEventListener("click", onCardClick);
+  if (PCONLY) { S.view = "pc"; $("#main").classList.add("pconly"); $(".ttl").textContent = "🖥 사무실 PC 문서"; setTimeout(pcEnter, 200); }
 }
 
 /* ---------------------------------------------------------------- 카드 동작 */

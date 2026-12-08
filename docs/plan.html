@@ -4746,7 +4746,9 @@ const hd=ov.querySelector(".hd");
 hd.insertAdjacentHTML("beforeend",'<span class="sp"></span><span class="cst" id="cl-st"></span><button class="pr" id="cl-print">🖨 사무실 인쇄</button>');
 const cmd_=document.createElement("div");cmd_.id="cl-md";document.body.appendChild(cmd_);
 const cst=$("#cl-st");
-const getUser=()=>{try{return JSON.parse(localStorage.getItem("user"))}catch(e){return null}};
+/* 현장 툴킷 안에서 열리면 툴킷(바깥 창)의 로그인 정보를 같이 씀 */
+const realStores=()=>{const a=[];try{if(window.parent!==window&&window.parent.localStorage)a.push(window.parent.localStorage)}catch(e){}try{a.push(localStorage)}catch(e){}return a;};
+const getUser=()=>{for(const st of realStores()){try{const u=JSON.parse(st.getItem("user"));if(u&&u.code)return u;}catch(e){}}return null;};
 let DB=null,conn="off",lastJson=null,remote=null,saveT=null,firstSnap=true,pcInfo=null;
 const myId=Math.random().toString(36).slice(2);
 function setSt(s){conn=s;cst.textContent={off:"",connecting:"☁ 연결 중…",ok:"☁ 실시간 공유 중",bad:"☁ 연결 안 됨"}[s]||"";}
@@ -4767,7 +4769,7 @@ async function login(){
     el.querySelector("#cl-o").onclick=()=>{const c=el.querySelector("#cl-c").value.trim(),n=el.querySelector("#cl-n").value.trim();
       if(c.replace(/\s/g,"").length<6)return el.querySelector("#cl-e").textContent="현장 코드는 6글자 이상이에요.";
       if(!n)return el.querySelector("#cl-e").textContent="이름을 넣어 주세요.";
-      try{localStorage.setItem("user",JSON.stringify({code:c,name:n}))}catch(e){}close(true);};
+      for(const st of realStores()){try{st.setItem("user",JSON.stringify({code:c,name:n}))}catch(e){}}close(true);};
   });
 }
 async function connect(){
