@@ -156,6 +156,12 @@ input:focus,select:focus{border-color:var(--accent)}
 .cnt b{min-width:56px;text-align:center;font-size:20px}
 .pfn{font-weight:800;word-break:break-all;background:var(--chip);border-radius:8px;padding:10px;font-size:14px}
 .spin{display:inline-block;animation:sp 1s linear infinite}
+.mact{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.mact button{text-align:left;padding:12px 14px;border-radius:10px;background:var(--chip);font-weight:800;font-size:15px}
+.mact button small{display:block;font-weight:500;font-size:12px;color:var(--muted);margin-top:3px}
+label.chk{display:flex;align-items:center;gap:8px;margin-top:12px;font-weight:700}
+label.chk input{width:20px;height:20px}
+input[type=file]{width:100%;padding:10px;border:1px dashed var(--border);border-radius:8px}
 @keyframes sp{to{transform:rotate(360deg)}}
 
 /* ---------------------------------------------------------------- 로그인 */
@@ -260,6 +266,10 @@ async function connectReal(ws) {
     },
     watch: (id, cb) => F.onSnapshot(ref("cmds", id), s => cb(s.data()), () => {}),
     setCmd: (id, data) => F.updateDoc(ref("cmds", id), data).catch(() => {}),
+    // 폰 ↔ PC 파일 주고받기: 조각으로 나눠 저장
+    putBlob: (id, d) => F.setDoc(ref("blobs", id), { d, at: Date.now() }),
+    async getBlob(id) { const s = await F.getDocFromServer(ref("blobs", id)); return s.exists() ? (s.data().d || "") : null; },
+    delBlob: id => F.deleteDoc(ref("blobs", id)).catch(() => {}),
   };
 }
 
@@ -286,6 +296,10 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
           r = { state: "done", msg: it.length + "개 찾음", res: { items: it, total: it.length } }; }
         else if (d.type === "print") { r = { state: "working", msg: "PC에서 인쇄 준비 중…" }; cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
           setTimeout(() => { cmds[id] = { ...cmds[id], state: "done", msg: `🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` }; watchers[id]?.(cmds[id]); }, 1200); return; }
+        else if (d.type === "fetchfile") { const b64 = btoa(unescape(encodeURIComponent("TEST FILE " + d.path))); mockBlobs["mf-0"] = b64; r = { state: "done", res: { blob: "mf", parts: 1, name: d.path.split("\\").pop(), size: 20 } }; window.__lastCmd = d; }
+        else if (d.type === "putfile") { window.__lastCmd = d; window.__lastBlob = Object.keys(mockBlobs).filter(k => k.startsWith(d.blob)).sort().map(k => mockBlobs[k]).join("");
+          const nm = d.path.split("\\").pop().replace(/\.[^.]+$/, "") + "_폰수정_261208_180000" + d.name.slice(d.name.lastIndexOf("."));
+          r = { state: "done", msg: "💾 PC에 저장했어요: " + nm + (d.print ? `\n🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` : "") }; }
         else r = { state: "done", msg: "🖥 PC 화면에 열었어요" };
         cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
       }, 700);
@@ -293,9 +307,12 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
     },
     watch(id, cb) { watchers[id] = cb; cb(cmds[id]); return () => delete watchers[id]; },
     setCmd(id, v) { cmds[id] = { ...cmds[id], ...v }; },
+    async putBlob(id, d) { mockBlobs[id] = d; },
+    async getBlob(id) { return mockBlobs[id] ?? null; },
+    delBlob(id) { delete mockBlobs[id]; },
   };
 }
-const cmds = {}, watchers = {};
+const cmds = {}, watchers = {}, mockBlobs = {};
 
 /* ---------------------------------------------------------------- 상태 */
 const S = {
@@ -760,7 +777,7 @@ function pcDraw() {
       <div class="file"><span class="fi">${FICON[f.t] || "📄"}</span>
         <div class="fm"><div class="fn">${esc(f.n)}</div><div class="fd">${esc(shortDir(f.d))} · ${fmtDay(f.m)}</div></div>
         <div class="fb2"><button class="pr" data-a="print" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "print" ? '<span class="spin">⏳</span>' : "🖨 인쇄"}</button>
-          <button data-a="open" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "open" ? '<span class="spin">⏳</span>' : "🖥 열기"}</button></div></div>`).join("")}</div>`
+          <button data-a="more" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] && PC.busy[f.p] !== "print" ? '<span class="spin">⏳</span>' : "⋯ 더보기"}</button></div></div>`).join("")}</div>`
       : `<div class="msg" style="padding:30px 10px">찾는 파일이 없어요.<br>다른 낱말로 찾아보세요.</div>`);
   } else if (PC.msg) list = `<div class="pinfo" style="color:var(--danger);white-space:pre-line">${esc(PC.msg)}</div>`;
   else list = `<div class="msg" style="padding:30px 10px">PC 안의 문서를 파일 이름으로 찾아<br><b>PC 프린터로 인쇄</b>하거나 <b>PC 화면에 열</b> 수 있어요.</div>`;
@@ -770,7 +787,8 @@ function pcDraw() {
     <div class="chips">${FTYPES.map(([k, n]) => `<button data-a="type" data-t="${k}" class="${PC.t === k ? "on" : ""}">${n}</button>`).join("")}</div>
     ${list}
     <div class="pcnote">· PC 프로그램의 '검색할 폴더' 안에 있는 문서만 보여요.<br>
-      · 파일 <b>내용을 폰에서 직접 고치려면</b> <a href="https://remotedesktop.google.com/access" target="_blank" rel="noopener">크롬 원격 데스크톱</a>으로 PC 화면을 폰에서 조작하세요. (무료, PC에 한 번 설치)</div>`;
+      · <b>폰에서 고쳐서 PC로 뽑기</b>: [⋯ 더보기] → 📱 폰으로 받기 → 폰의 한글·엑셀·워드 앱으로 고치기 → [⋯ 더보기] → 📤 고친 파일 보내고 인쇄<br>
+      · 고친 파일은 원본을 덮어쓰지 않고 <b>"이름_폰수정_날짜"</b>로 원본 옆에 저장돼요. (10MB까지)</div>`;
   if (focused) { const q = $("#pq"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
 }
 
@@ -820,7 +838,107 @@ document.addEventListener("click", e => {
   else if (a === "type") { PC.t = b.dataset.t; pcDraw(); if ($("#pq").value.trim()) pcSearch(); }
   else if (a === "print" && f) pcPrint(f);
   else if (a === "open" && f) pcOpen(f);
+  else if (a === "more" && f) pcMore(f);
 });
+
+/* ---- 폰 ↔ PC 파일 주고받기 (폰에서 고쳐서 PC로 뽑기) ---- */
+const FILE_MAX = 10 * 1024 * 1024, CHUNK = 700000;
+const MIME = { hwp: "application/x-hwp", hwpx: "application/hwp+zip", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png" };
+const extOf = n => (String(n).match(/\.([^.]+)$/) || ["", ""])[1].toLowerCase();
+
+async function pcMore(f) {
+  const a = await modal(`<h3>${FICON[f.t] || "📄"} ${esc(f.n)}</h3>
+    <div class="pinfo" style="margin-top:0">${esc(shortDir(f.d))}</div>
+    <div class="mact">
+      <button data-v="get">📱 폰으로 받기<small>폰에 내려받아 한글·엑셀·워드 앱으로 보거나 고쳐요</small></button>
+      <button data-v="send">📤 고친 파일 보내고 인쇄<small>폰에서 고친 파일을 PC에 저장하고, 바로 PC 프린터로 뽑아요</small></button>
+      <button data-v="open">🖥 PC 화면에 열기<small>사무실 PC 화면에 띄우기만 해요 (인쇄 아님)</small></button>
+    </div>
+    <div class="row"><button class="btn" data-x>닫기</button></div>`,
+    (el, close) => { el.querySelectorAll("[data-v]").forEach(b => b.onclick = () => close(b.dataset.v)); $("[data-x]", el).onclick = () => close(null); });
+  if (a === "get") pcGet(f); else if (a === "send") pcSend(f); else if (a === "open") pcOpen(f);
+}
+
+async function pcGet(f) {
+  PC.busy[f.p] = "get"; pcDraw();
+  toast("PC에 파일을 요청했어요…");
+  const r = await sendCmd({ type: "fetchfile", path: f.p }, { onWork: m => toast(m || "PC에서 파일을 보내는 중…") });
+  try {
+    if (r.state !== "done") {
+      if (r.state === "timeout") { PC.st = "none"; toast("PC가 응답하지 않아요"); }
+      else confirmBox("⚠ " + (r.msg || "받지 못했어요"), "확인");
+      return;
+    }
+    const { blob, parts, name } = r.res || {};
+    toast("내려받는 중…");
+    const chunks = await Promise.all(Array.from({ length: parts }, (_, k) => DB.getBlob(`${blob}-${k}`)));
+    for (let k = 0; k < parts; k++) DB.delBlob(`${blob}-${k}`);
+    if (chunks.some(c => c == null)) return confirmBox("⚠ 파일 일부를 받지 못했어요. 다시 해 주세요.", "확인");
+    const bin = atob(chunks.join("")), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const file = new Blob([u8], { type: MIME[extOf(name)] || "application/octet-stream" });
+    const url = URL.createObjectURL(file), a = document.createElement("a");
+    a.href = url; a.download = name || f.n; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast("📱 받았어요 · 다운로드 알림을 눌러 여세요");
+  } finally { delete PC.busy[f.p]; pcDraw(); }
+}
+
+function readB64(file) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(file); });
+}
+
+async function pcSend(f) {
+  const info = PC.info || {}, printers = info.printers || [];
+  const opt = await modal(`<h3>📤 고친 파일 보내고 인쇄</h3>
+    <div class="pfn">원본: ${FICON[f.t] || "📄"} ${esc(f.n)}</div>
+    <label>폰에서 고친 파일 고르기</label>
+    <input type="file" id="pfile">
+    <div class="pinfo" id="pfinfo">원본 옆에 "${esc(f.n.replace(/\.[^.]+$/, ""))}_폰수정_날짜"로 저장돼요. (원본은 그대로)</div>
+    <label class="chk"><input type="checkbox" id="pdo" checked> 저장하고 바로 PC 프린터로 인쇄</label>
+    <div id="popt">
+      <label>매수</label>
+      <div class="cnt"><button data-d="-1">−</button><b id="pcn">1</b><button data-d="1">＋</button></div>
+      <label>프린터</label>
+      <select id="ppr">${printers.length ? printers.map(p => `<option value="${esc(p)}" ${p === info.def ? "selected" : ""}>${esc(p)}${p === info.def ? " (기본)" : ""}</option>`).join("")
+        : `<option value="">PC 기본 프린터</option>`}</select>
+    </div>
+    <div class="row"><button class="btn" data-x>취소</button><button class="btn pri1" data-ok>보내기</button></div>`,
+    (el, close) => {
+      let n = 1;
+      el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
+      $("#pdo", el).onchange = e => { $("#popt", el).style.display = e.target.checked ? "" : "none"; $("[data-ok]", el).textContent = e.target.checked ? "보내고 인쇄" : "보내기"; };
+      $("[data-ok]", el).textContent = "보내고 인쇄";
+      $("#pfile", el).onchange = e => { const fl = e.target.files[0]; if (!fl) return;
+        $("#pfinfo", el).textContent = `${fl.name} · ${(fl.size / 1048576).toFixed(1)}MB` + (fl.size > FILE_MAX ? " ⚠ 10MB가 넘어서 보낼 수 없어요" : ""); };
+      $("[data-x]", el).onclick = () => close(null);
+      $("[data-ok]", el).onclick = () => { const fl = $("#pfile", el).files[0];
+        if (!fl) return $("#pfinfo", el).textContent = "⚠ 먼저 고친 파일을 골라 주세요";
+        if (fl.size > FILE_MAX) return;
+        close({ file: fl, print: $("#pdo", el).checked, copies: n, printer: $("#ppr", el).value }); };
+    });
+  if (!opt) return;
+  PC.busy[f.p] = "send"; pcDraw();
+  const blob = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), names = [];
+  try {
+    toast("파일 올리는 중…");
+    const b64 = await readB64(opt.file), parts = [];
+    for (let i = 0; i < b64.length; i += CHUNK) parts.push(b64.slice(i, i + CHUNK));
+    if (!parts.length) parts.push("");
+    await Promise.all(parts.map((p, k) => { names.push(`${blob}-${k}`); return DB.putBlob(`${blob}-${k}`, p); }));
+    toast("PC로 보냈어요…");
+    const r = await sendCmd({ type: "putfile", path: f.p, blob, parts: parts.length, name: opt.file.name,
+      print: opt.print, copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer },
+      { wait: 30000, onWork: m => toast(m || "PC가 받는 중…") });
+    if (r.state === "done") { confirmBox(r.msg || "PC에 저장했어요", "확인"); }
+    else { names.forEach(n => DB.delBlob(n));
+      if (r.state === "timeout") { PC.st = "none"; toast("PC가 응답하지 않아요"); }
+      else confirmBox("⚠ " + (r.msg || "보내지 못했어요"), "확인"); }
+  } catch (e) { names.forEach(n => DB.delBlob(n)); confirmBox("⚠ 보내지 못했어요: " + (e.code || e.message || e), "확인"); }
+  finally { delete PC.busy[f.p]; pcDraw(); }
+}
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "pq") { e.preventDefault(); e.target.blur(); pcSearch(); } });
 
 /* ---------------------------------------------------------------- 로그인 (현장 코드 + 이름) */

@@ -692,6 +692,8 @@ NO_META_POLL_SEC = 15  # (웹이 예전 버전이라 표시가 없을 때) 전�
 FAST_POLL_SEC = 1.5    # 폰에서 PC 문서를 쓰는 중일 땐 더 자주 확인
 FAST_SEC = 120         # 폰 요청 뒤 이 시간 동안 빠르게 확인
 CMD_EXPIRE_SEC = 180   # 이보다 오래된 폰 요청은 무시 (PC를 나중에 켰을 때 엉뚱하게 인쇄 방지)
+BLOB_CHUNK = 700_000         # 저장소 문서 하나에 넣는 글자 수 (1MB 제한 아래)
+FILE_MAX = 10 * 1024 * 1024  # 폰 ↔ PC 파일 주고받기 최대 크기
 CMD_KEEP_SEC = 1800    # 처리 끝난 요청은 30분 뒤 지움
 
 
@@ -1170,6 +1172,19 @@ class CloudSync:
                             except Exception:
                                 pass
                     continue
+                if item and item[0] == "upload":     # PC 파일을 폰이 받을 수 있게 조각내서 올리기
+                    _, path, blob, cb = item
+                    try:
+                        with open(path, "rb") as f:
+                            b64 = base64.b64encode(f.read()).decode("ascii")
+                        chunks = [b64[k:k + BLOB_CHUNK] for k in range(0, len(b64), BLOB_CHUNK)] or [""]
+                        for k, ch in enumerate(chunks):
+                            fs.patch_fields("blobs", f"{blob}-{k}", {"d": ch, "at": int(time.time() * 1000)})
+                    except Exception as e:
+                        cb(None, f"{type(e).__name__}: {e}")
+                    else:
+                        cb(len(chunks), None)
+                    continue
                 if ops is not None:
                     for op, c, i, d in ops:
                         fs.put(c, i, d) if op == "put" else fs.delete(c, i)
@@ -1509,9 +1524,80 @@ class RemoteJobs:
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
         path = d.get("path")
-        if typ in ("print", "open") and not self.known_path(path):
+        if typ in ("print", "open", "fetchfile", "putfile") and not self.known_path(path):
             return self.reply(i, "error", "그 파일을 찾을 수 없어요 (옮겨졌거나 검색 폴더 밖이에요)")
         name = os.path.basename(path or "")
+        if typ == "fetchfile":                       # 폰으로 보내기
+            try:
+                size = os.path.getsize(path)
+            except OSError as e:
+                return self.reply(i, "error", f"파일을 읽지 못했어요 ({e})")
+            if size > FILE_MAX:
+                return self.reply(i, "error", f"파일이 너무 커요 ({size / 1048576:.1f}MB). 10MB까지만 폰으로 보낼 수 있어요.")
+            self.log(who, "폰으로 보내기", path)
+            app.toast(f"📱 {who} 님이 폰으로 받는 중: {name}", 4000)
+            self.reply(i, "working", "PC에서 파일을 보내는 중…")
+            blob = "f" + os.urandom(8).hex()
+
+            def sent(parts, err):                   # (통신 스레드에서 불림)
+                if err:
+                    return self.reply(i, "error", f"파일을 보내지 못했어요 ({err})")
+                self.reply(i, "done", "", {"blob": blob, "parts": parts, "name": name, "size": size})
+            app.cloud.cmd.put(("upload", path, blob, sent))
+            return
+        if typ == "putfile":                         # 폰에서 고친 파일 받아 저장 (+ 인쇄)
+            up_name = str(d.get("name") or "")
+            ext = os.path.splitext(up_name)[1].lower()
+            if ext not in EXT_TYPES:
+                return self.reply(i, "error", f"이 종류의 파일({ext or '확장자 없음'})은 받을 수 없어요.")
+            try:
+                parts = int(d.get("parts") or 0)
+                copies = max(1, min(20, int(d.get("copies") or 1)))
+            except (TypeError, ValueError):
+                parts, copies = 0, 1
+            blob, printer, want_print = str(d.get("blob") or ""), str(d.get("printer") or ""), bool(d.get("print"))
+            if not blob or not 1 <= parts <= 25:
+                return self.reply(i, "error", "파일이 잘못 왔어요. 다시 보내 주세요.")
+            stem = os.path.splitext(name)[0]
+            new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
+            new_name = os.path.basename(new_path)
+            self.log(who, "폰에서 고친 파일 받음" + (f" + 인쇄 {copies}부" if want_print else ""), new_path)
+            app.toast(f"📱 {who} 님이 고친 파일을 보냈어요: {new_name}", 4000)
+            self.reply(i, "working", "PC가 파일을 받는 중…")
+            sent = []
+
+            def fin(ok, msg):
+                if not sent:
+                    sent.append(1)
+                    self.reply(i, "done" if ok else "error", msg)
+
+            def got(data, err):                     # (통신 스레드에서 불림)
+                if err:
+                    return fin(False, f"파일을 받지 못했어요 ({err})")
+                try:
+                    raw = base64.b64decode(data)
+                    with open(new_path, "wb") as f:
+                        f.write(raw)
+                    files = app.indexer.files
+                    if files is not None:            # 검색 목록에 바로 추가 (인쇄·다시 받기 가능하게)
+                        files.append((norm(new_name), new_name, new_path, EXT_TYPES[ext], time.time(),
+                                      norm(os.path.dirname(new_path))))
+                except Exception as e:
+                    return fin(False, f"PC에 저장하지 못했어요 ({type(e).__name__}: {e})")
+                saved = f"💾 PC에 저장했어요: {new_name}"
+                if not want_print:
+                    return fin(True, saved)
+
+                def job():
+                    try:
+                        print_file(new_path, printer, copies, lambda ok, m: fin(ok, saved + "\n" + m))
+                    except Exception as e:
+                        log_error(traceback.format_exc())
+                        fin(False, saved + f"\n인쇄 중 오류 ({type(e).__name__}: {e})")
+                    fin(False, saved + "\n인쇄 결과를 알 수 없어요")
+                threading.Thread(target=job, daemon=True).start()
+            app.cloud.cmd.put(("fetch", blob, parts, got))
+            return
         if typ == "open":
             self.log(who, "열기", path)
             try:
@@ -4521,7 +4607,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.1"
+VERSION = "3.2"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
