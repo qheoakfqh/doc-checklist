@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "launcher/**"
+      - "app/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 
