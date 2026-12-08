@@ -1535,9 +1535,82 @@ class RemoteJobs:
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
         path = d.get("path")
-        if typ in ("print", "open", "fetchfile", "putfile", "xlread", "xlprint") and not self.known_path(path):
+        if typ in ("print", "open", "fetchfile", "putfile", "xlread", "xlprint", "docread", "docprint") \
+                and not self.known_path(path):
             return self.reply(i, "error", "그 파일을 찾을 수 없어요 (옮겨졌거나 검색 폴더 밖이에요)")
         name = os.path.basename(path or "")
+        if typ == "docread":                         # 워드·한글 내용을 폰 뷰어로
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in DOC_EXT:
+                return self.reply(i, "error", "워드(docx, doc)·한글(hwp, hwpx) 파일만 열 수 있어요.")
+            prog = "워드" if DOC_EXT[ext][0] == "word" else "한글"
+            self.log(who, "폰 뷰어로 열기", path)
+            self.reply(i, "working", f"PC {prog}에서 내용을 읽는 중… (20초쯤 걸려요)")
+            blob = "w" + os.urandom(8).hex()
+
+            def doc_read_job():
+                try:
+                    data = doc_read(path)
+                    if not data["blocks"]:
+                        return self.reply(i, "error", "읽을 글자가 없어요.")
+                    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+                    def sent(parts, err):
+                        if err:
+                            return self.reply(i, "error", f"내용을 보내지 못했어요 ({err})")
+                        self.reply(i, "done", "", {"blob": blob, "parts": parts, "name": name})
+                    app.cloud.cmd.put(("upblob", text, blob, sent))
+                except Exception as e:
+                    log_error(traceback.format_exc())
+                    self.reply(i, "error", f"{prog}에서 읽지 못했어요.\n({e})")
+            threading.Thread(target=doc_read_job, daemon=True).start()
+            return
+        if typ == "docprint":                        # 바꾼 글자만 워드·한글로 고쳐 저장 · 인쇄
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in DOC_EXT:
+                return self.reply(i, "error", "워드·한글 파일만 고칠 수 있어요.")
+            prog = "워드" if DOC_EXT[ext][0] == "word" else "한글"
+            try:
+                copies = max(1, min(20, int(d.get("copies") or 1)))
+            except (TypeError, ValueError):
+                copies = 1
+            edits = [e for e in (d.get("edits") or []) if isinstance(e, dict)][:3000]
+            printer, want_print = str(d.get("printer") or ""), bool(d.get("print", True))
+            stem = os.path.splitext(name)[0]
+            new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
+            new_name = os.path.basename(new_path)
+            self.log(who, f"폰 뷰어로 {len(edits)}곳 고침" + (f" + 인쇄 {copies}부" if want_print else ""), new_path)
+            app.toast(f"📱 {who} 님이 폰에서 고친 {prog} 문서" + (" 인쇄" if want_print else " 저장") + f": {new_name}", 4000)
+            self.reply(i, "working", f"PC {prog}에서 고치는 중… (20~30초쯤 걸려요)")
+
+            def doc_print_job():
+                names, default = list_printers()
+                target = printer or default
+                swap = bool(want_print and printer and printer != default and printer in names)
+                try:
+                    with PRINT_LOCK:
+                        if swap and not set_default_printer(printer):
+                            return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
+                        try:
+                            ok, err = doc_apply(path, new_path, edits, want_print, copies)
+                        finally:
+                            if swap:
+                                set_default_printer(default)
+                    if not ok:
+                        return self.reply(i, "error", f"{prog}에서 고치지 못했어요.\n({err})")
+                    files = app.indexer.files
+                    if files is not None and os.path.exists(new_path):
+                        files.append((norm(new_name), new_name, new_path, EXT_TYPES.get(ext, "word"), time.time(),
+                                      norm(os.path.dirname(new_path))))
+                    msg = f"💾 PC에 저장했어요: {new_name}"
+                    if want_print:
+                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부"
+                    self.reply(i, "done", msg)
+                except Exception as e:
+                    log_error(traceback.format_exc())
+                    self.reply(i, "error", f"{prog} 작업 중 오류 ({type(e).__name__}: {e})")
+            threading.Thread(target=doc_print_job, daemon=True).start()
+            return
         if typ == "xlread":                          # 엑셀 내용을 폰 뷰어로
             ext = os.path.splitext(path)[1].lower()
             if ext not in XL_FMT:
@@ -2125,6 +2198,246 @@ def xl_edit_value(e):
     else:
         out["v"] = "'" + v                # 글자로 고정 (1-2 같은 게 날짜로 바뀌지 않게)
     return out
+
+
+# ================================================================ 워드 · 한글: 폰 자체 뷰어로 글자 고치기 → 원래 프로그램으로 저장·인쇄
+DOC_EXT = {".docx": ("word", 16), ".doc": ("word", 0), ".hwp": ("hwp", "HWP"), ".hwpx": ("hwp", "HWPX")}
+DOC_MAX_PARAS = 2000
+HWP_MODULE_URL = ("https://github.com/hancom-io/devcenter-archive/raw/main/hwp-automation/"
+                  "%EB%B3%B4%EC%95%88%EB%AA%A8%EB%93%88(Automation).zip")
+
+
+def ps_job(body, job, timeout=240):
+    """job을 JSON으로 넘겨 파워셸 스크립트 실행 → (성공, 오류 글자)"""
+    work = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
+    os.makedirs(work, exist_ok=True)
+    jf = os.path.join(work, f"job_{os.getpid()}_{int(time.time() * 1000)}.json")
+    with open(jf, "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+    script = ("$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+              "$j = Get-Content -LiteralPath " + ps_str(jf) + " -Raw -Encoding UTF8 | ConvertFrom-Json\n" + body)
+    try:
+        out = run_ps_encoded(script, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "시간이 너무 오래 걸려서 멈췄어요"
+    finally:
+        try:
+            os.remove(jf)
+        except OSError:
+            pass
+    last = out.splitlines()[-1] if out else ""
+    if last.startswith("OK"):
+        return True, ""
+    return False, (last[4:] if last.startswith("ERR ") else (out[-300:] or "프로그램이 응답하지 않아요"))
+
+
+WORD_PS = r"""
+$wd = $null; $doc = $null
+try {
+  $wd = New-Object -ComObject Word.Application
+  $wd.Visible = $false; $wd.DisplayAlerts = 0
+  $doc = $wd.Documents.Open([string]$j.src, $false, $true, $false)
+  if ($j.mode -eq 'read') {
+    $tbls = @(); $ti = 0
+    foreach ($t in $doc.Tables) { $ti++; $tbls += ,@($t.Range.Start, $t.Range.End, $ti) }
+    $out = New-Object System.Collections.ArrayList; $i = 0
+    foreach ($p in $doc.Paragraphs) {
+      $i++; if ($i -gt [int]$j.max) { break }
+      $r = $p.Range; $o = @{ i = $i; t = [string]$r.Text }
+      $st = $r.Start
+      foreach ($tb in $tbls) { if ($st -ge $tb[0] -and $st -lt $tb[1]) { try { $c = $r.Cells.Item(1); $o.tb = $tb[2]; $o.r = $c.RowIndex; $o.c = $c.ColumnIndex } catch {}; break } }
+      try { $o.al = [int]$p.Alignment } catch {}
+      try { if ($r.Font.Bold -eq -1) { $o.b = 1 } } catch {}
+      [void]$out.Add($o)
+    }
+    ConvertTo-Json -InputObject @($out) -Compress -Depth 4 | Set-Content -LiteralPath ([string]$j.out) -Encoding UTF8
+  } else {
+    foreach ($e in ($j.edits | Sort-Object { [int]$_.i } -Descending)) {
+      $r = $doc.Paragraphs.Item([int]$e.i).Range
+      $n = 0
+      while ($r.End -gt $r.Start -and $n -lt 3) {
+        $last = [string]$r.Characters.Last.Text
+        if ($last -match "^[\r\a]+$") { [void]$r.MoveEnd(1, -1); $n++ } else { break }
+      }
+      $r.Text = [string]$e.v
+    }
+    if ($j.dst) { $doc.SaveAs2([string]$j.dst, [int]$j.fmt) }
+    if ($j.print) { $doc.PrintOut($false, $false, 0, '', '', '', 0, [int]$j.copies) }
+  }
+  'OK'
+} catch { 'ERR ' + $_.Exception.Message }
+finally {
+  if ($doc) { try { $doc.Close(0) } catch {} }
+  if ($wd) { try { $wd.Quit(0) } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($wd) }
+}
+"""
+
+HWP_PS = r"""
+$hwp = $null
+try {
+  $hwp = New-Object -ComObject HWPFrame.HwpObject
+  [void]$hwp.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule')
+  try { $hwp.XHwpWindows.Item(0).Visible = $false } catch {}
+  if (-not $hwp.Open([string]$j.src, '', 'forceopen:true;versionwarning:false;suspendpassword:true')) { throw '한글에서 파일을 열지 못했어요' }
+  if ($j.mode -eq 'read') {
+    [void]$hwp.InitScan(7, 0x77, 0, 0, -1, -1)
+    $order = New-Object System.Collections.ArrayList; $map = @{}; $n = 0
+    while ($true) {
+      $txt = ''
+      $st = $hwp.GetText([ref]$txt)
+      if ($st -le 1 -or $st -ge 100) { break }
+      [void]$hwp.MovePos(201, 0, 0)
+      $l = 0; $pa = 0; $po = 0
+      [void]$hwp.GetPos([ref]$l, [ref]$pa, [ref]$po)
+      $k = "$l,$pa"
+      if (-not $map.ContainsKey($k)) { $map[$k] = ''; [void]$order.Add($k) }
+      if ($st -eq 2 -or $st -eq 3) { $map[$k] += [string]$txt }
+      $n++; if ($n -gt 50000 -or $order.Count -gt [int]$j.max) { break }
+    }
+    $hwp.ReleaseScan()
+    $out = New-Object System.Collections.ArrayList
+    foreach ($k in $order) { $a = $k.Split(','); [void]$out.Add(@{ l = [int]$a[0]; p = [int]$a[1]; t = $map[$k] }) }
+    ConvertTo-Json -InputObject @($out) -Compress -Depth 4 | Set-Content -LiteralPath ([string]$j.out) -Encoding UTF8
+  } else {
+    foreach ($e in $j.edits) {
+      [void]$hwp.SetPos([int]$e.l, [int]$e.p, 0)
+      [void]$hwp.Run('MoveSelParaEnd')
+      if ([string]$e.v -eq '') { [void]$hwp.Run('Delete') }
+      else {
+        $ps = $hwp.HParameterSet.HInsertText
+        [void]$hwp.HAction.GetDefault('InsertText', $ps.HSet)
+        $ps.Text = [string]$e.v
+        [void]$hwp.HAction.Execute('InsertText', $ps.HSet)
+      }
+      [void]$hwp.Run('Cancel')
+    }
+    if ($j.dst) { if (-not $hwp.SaveAs([string]$j.dst, [string]$j.fmt, '')) { throw '고친 파일을 저장하지 못했어요' } }
+    if ($j.print) {
+      $pp = $hwp.HParameterSet.HPrint
+      [void]$hwp.HAction.GetDefault('Print', $pp.HSet)
+      $pp.NumCopy = [int]$j.copies
+      [void]$hwp.HAction.Execute('Print', $pp.HSet)
+      Start-Sleep -Seconds 3
+    }
+  }
+  'OK'
+} catch { 'ERR ' + $_.Exception.Message }
+finally {
+  if ($hwp) { try { [void]$hwp.Clear(1) } catch {}; try { $hwp.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($hwp) }
+}
+"""
+
+
+def ensure_hwp_module():
+    """한글 자동 조작 때 뜨는 '접근 허용' 창을 없애는 한컴 공식 보안 모듈을 한 번 설치·등록"""
+    import zipfile
+    import winreg
+    d = os.path.join(os.environ.get("LOCALAPPDATA") or base_dir(), "DocChecklist")
+    os.makedirs(d, exist_ok=True)
+    dll = os.path.join(d, "FilePathCheckerModule.dll")
+    if not os.path.exists(dll):
+        req = urllib.request.Request(HWP_MODULE_URL, headers={"User-Agent": "DocChecklist"})
+        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as r:
+            data = r.read()
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            name = next((n for n in z.namelist() if n.lower().endswith(".dll")
+                         and "filepathchecker" in n.lower()), None)
+            if not name:
+                raise RuntimeError("보안 모듈 파일을 찾지 못했어요")
+            with open(dll, "wb") as f:
+                f.write(z.read(name))
+    for key in (r"Software\HNC\HwpAutomation\Modules",):
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+            winreg.SetValueEx(k, "FilePathCheckerModule", 0, winreg.REG_SZ, dll)
+    return dll
+
+
+def _clean_para(t):
+    t = (t or "").replace("\r\n", "\n")
+    t = t.rstrip("\r\x07\n")
+    ro = any(ch in t for ch in "\x01\x13\x14\x15\x08\x02\x03")
+    t = t.replace("\x0b", "\n").replace("\r", "\n").replace("\x07", "")
+    t = "".join(ch for ch in t if ch in "\n\t" or ord(ch) >= 32)
+    return t, ro
+
+
+def doc_read(path):
+    """워드·한글 문서 → 폰 뷰어용 {kind, blocks}"""
+    ext = os.path.splitext(path)[1].lower()
+    kind = DOC_EXT[ext][0]
+    work = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
+    os.makedirs(work, exist_ok=True)
+    out = os.path.join(work, f"docread_{int(time.time() * 1000)}.json")
+    if kind == "hwp":
+        ensure_hwp_module()
+    ok, err = ps_job(WORD_PS if kind == "word" else HWP_PS,
+                     {"mode": "read", "src": path, "out": out, "max": DOC_MAX_PARAS})
+    try:
+        if not ok:
+            raise RuntimeError(err)
+        with open(out, "r", encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+    if isinstance(raw, dict):
+        raw = [raw]
+    blocks, tables = [], {}
+    for it in raw:
+        t, ro = _clean_para(it.get("t"))
+        para = {"id": str(it["i"]) if kind == "word" else f'{it["l"]},{it["p"]}', "t": t}
+        if ro:
+            para["ro"] = 1
+        if it.get("b"):
+            para["b"] = 1
+        if it.get("al") in (1, 2):
+            para["al"] = it["al"]
+        if kind == "word" and it.get("tb"):
+            tb = tables.get(it["tb"])
+            if tb is None:
+                tb = tables[it["tb"]] = {"type": "table", "cells": {}}
+                blocks.append(tb)
+            tb["cells"].setdefault(f'{it.get("r", 1)},{it.get("c", 1)}', []).append(para)
+        elif kind == "hwp" and it.get("l"):
+            if blocks and blocks[-1].get("type") == "box":
+                blocks[-1]["paras"].append(para)
+            else:
+                blocks.append({"type": "box", "paras": [para]})
+        else:
+            blocks.append({"type": "p", **para})
+    for b in blocks:                     # 표: 칸 → 행·열 배열
+        if b.get("type") == "table":
+            cells = b.pop("cells")
+            nr = max(int(k.split(",")[0]) for k in cells)
+            nc = max(int(k.split(",")[1]) for k in cells)
+            b["rows"] = [[cells.get(f"{r},{c}", []) for c in range(1, nc + 1)] for r in range(1, nr + 1)]
+    return {"kind": kind, "blocks": blocks, "more": len(raw) >= DOC_MAX_PARAS}
+
+
+def doc_apply(path, dst, edits, want_print, copies):
+    ext = os.path.splitext(path)[1].lower()
+    kind, fmt = DOC_EXT[ext]
+    clean = []
+    for e in edits:
+        v = str(e.get("v") if e.get("v") is not None else "")
+        if kind == "word":
+            try:
+                clean.append({"i": int(e.get("id")), "v": v.replace("\r\n", "\n").replace("\n", "\x0b")})
+            except (TypeError, ValueError):
+                continue
+        else:
+            try:
+                l, p = (int(x) for x in str(e.get("id")).split(","))
+            except ValueError:
+                continue
+            clean.append({"l": l, "p": p, "v": v.replace("\r\n", " ").replace("\n", " ")})
+    if kind == "hwp":
+        ensure_hwp_module()
+    return ps_job(WORD_PS if kind == "word" else HWP_PS,
+                  {"mode": "apply", "src": path, "dst": dst, "fmt": fmt, "edits": clean,
+                   "print": want_print, "copies": copies})
 
 
 # ================================================================ 데이터
@@ -5015,7 +5328,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.4"
+VERSION = "3.5"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
