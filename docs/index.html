@@ -157,6 +157,29 @@ input:focus,select:focus{border-color:var(--accent)}
 .pfn{font-weight:800;word-break:break-all;background:var(--chip);border-radius:8px;padding:10px;font-size:14px}
 .spin{display:inline-block;animation:sp 1s linear infinite}
 .mact{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+/* 엑셀 자체 뷰어 */
+#xl{position:fixed;inset:0;z-index:45;background:var(--bg);display:flex;flex-direction:column}
+#xl .xh{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+#xl .xh .xt{flex:1;min-width:0;font-weight:800;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#xl .xh button{padding:9px 12px;border-radius:8px;background:var(--chip);font-weight:800;font-size:14px;white-space:nowrap}
+#xl .xh button.pr{background:var(--accent);color:#fff}
+#xl .xs{display:flex;align-items:center;gap:6px;padding:6px 10px;overflow-x:auto;border-bottom:1px solid var(--line);font-size:13px}
+#xl .xs button{flex:none;padding:5px 11px;border-radius:14px;background:var(--chip);color:var(--muted);font-weight:700}
+#xl .xs button.on{background:var(--accent);color:#fff}
+#xl .xs .xe{margin-left:auto;flex:none;color:var(--muted);white-space:nowrap}
+#xl .xs .xe b{color:#e0a800}
+#xl .xb{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;background:#fff}
+#xl table{border-collapse:collapse;table-layout:fixed;font-size:13px;color:#111;background:#fff}
+#xl td,#xl th{border:1px solid #d0d4da;padding:3px 5px;white-space:pre-wrap;word-break:break-all;vertical-align:middle;line-height:1.35;height:24px;overflow:hidden}
+#xl th{background:#eef0f3;color:#667;font-weight:600;font-size:11px;position:sticky;top:0;z-index:2;text-align:center}
+#xl th.rn{left:0;z-index:3}
+#xl td.rn{background:#eef0f3;color:#667;font-size:11px;text-align:center;position:sticky;left:0;z-index:1;font-weight:600}
+#xl td.n{text-align:right}
+#xl td.f{background:#f3f4f6;color:#555}
+#xl td.ed{background:#fff3b0;outline:2px solid #f5c400;outline-offset:-2px}
+#xl td.c{cursor:pointer}
+#xl .xn{padding:8px 12px;font-size:12px;color:var(--muted);background:var(--panel);border-top:1px solid var(--line)}
+textarea.xv{width:100%;box-sizing:border-box;min-height:90px;font-size:17px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--input);color:var(--text)}
 .mact button{text-align:left;padding:12px 14px;border-radius:10px;background:var(--chip);font-weight:800;font-size:15px}
 .mact button small{display:block;font-weight:500;font-size:12px;color:var(--muted);margin-top:3px}
 label.chk{display:flex;align-items:center;gap:8px;margin-top:12px;font-weight:700}
@@ -296,6 +319,12 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
           r = { state: "done", msg: it.length + "개 찾음", res: { items: it, total: it.length } }; }
         else if (d.type === "print") { r = { state: "working", msg: "PC에서 인쇄 준비 중…" }; cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
           setTimeout(() => { cmds[id] = { ...cmds[id], state: "done", msg: `🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` }; watchers[id]?.(cmds[id]); }, 1200); return; }
+        else if (d.type === "xlread") { const wb = { sheets: [{ name: "장비계획", merges: [[1, 1, 1, 4]], colw: [145, 70, 70, 90], more: false, rows: [
+            [{ v: "100톤 장비계획서", k: "s" }, null, null, null], [{ v: "항목", k: "s" }, { v: "값", k: "s" }, { v: "비고", k: "s" }, { v: "날짜", k: "s" }],
+            [{ v: "중량", k: "s" }, { v: "12.5", k: "n" }, { v: "1-2", k: "s" }, { v: "2026-12-09", k: "d" }], [{ v: "반경", k: "s" }, { v: "1,234,567", k: "n" }, null, null],
+            [null, { v: "25", k: "n", f: 1 }, null, null]] }, { name: "서명", merges: [], colw: [64, 64], rows: [[null, null], [null, { v: "작성자", k: "s" }]] }] };
+          mockBlobs["mx-0"] = JSON.stringify(wb); r = { state: "done", res: { blob: "mx", parts: 1, name: "x.xlsx" } }; }
+        else if (d.type === "xlprint") { window.__lastCmd = d; r = { state: "done", msg: `💾 PC에 저장했어요: 장비허가서 양식_폰수정_261208_190000.xlsx${d.print ? `\n🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` : ""}` }; }
         else if (d.type === "fetchfile") { const b64 = btoa(unescape(encodeURIComponent("TEST FILE " + d.path))); mockBlobs["mf-0"] = b64; r = { state: "done", res: { blob: "mf", parts: 1, name: d.path.split("\\").pop(), size: 20 } }; window.__lastCmd = d; }
         else if (d.type === "putfile") { window.__lastCmd = d; window.__lastBlob = Object.keys(mockBlobs).filter(k => k.startsWith(d.blob)).sort().map(k => mockBlobs[k]).join("");
           const nm = d.path.split("\\").pop().replace(/\.[^.]+$/, "") + "_폰수정_261208_180000" + d.name.slice(d.name.lastIndexOf("."));
@@ -777,6 +806,7 @@ function pcDraw() {
       <div class="file"><span class="fi">${FICON[f.t] || "📄"}</span>
         <div class="fm"><div class="fn">${esc(f.n)}</div><div class="fd">${esc(shortDir(f.d))} · ${fmtDay(f.m)}</div></div>
         <div class="fb2"><button class="pr" data-a="print" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "print" ? '<span class="spin">⏳</span>' : "🖨 인쇄"}</button>
+          ${f.t === "excel" ? `<button data-a="xlopen" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "xl" ? '<span class="spin">⏳</span>' : "✏️ 열기"}</button>` : ""}
           <button data-a="more" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] && PC.busy[f.p] !== "print" ? '<span class="spin">⏳</span>' : "⋯ 더보기"}</button></div></div>`).join("")}</div>`
       : `<div class="msg" style="padding:30px 10px">찾는 파일이 없어요.<br>다른 낱말로 찾아보세요.</div>`);
   } else if (PC.msg) list = `<div class="pinfo" style="color:var(--danger);white-space:pre-line">${esc(PC.msg)}</div>`;
@@ -787,7 +817,8 @@ function pcDraw() {
     <div class="chips">${FTYPES.map(([k, n]) => `<button data-a="type" data-t="${k}" class="${PC.t === k ? "on" : ""}">${n}</button>`).join("")}</div>
     ${list}
     <div class="pcnote">· PC 프로그램의 '검색할 폴더' 안에 있는 문서만 보여요.<br>
-      · <b>폰에서 고쳐서 PC로 뽑기</b>: [⋯ 더보기] → 📱 폰으로 받기 → 폰의 한글·엑셀·워드 앱으로 고치기 → [⋯ 더보기] → 📤 고친 파일 보내고 인쇄<br>
+      · <b>엑셀은 [✏️ 열기]</b>로 앱 없이 폰에서 칸을 고치고 [🖨 인쇄]하면, PC 엑셀이 원래 모양 그대로 뽑아요.<br>
+      · 다른 파일을 폰에서 고치려면: [⋯ 더보기] → 📱 폰으로 받기 → 폰 앱으로 고치기 → [⋯ 더보기] → 📤 고친 파일 보내고 인쇄<br>
       · 고친 파일은 원본을 덮어쓰지 않고 <b>"이름_폰수정_날짜"</b>로 원본 옆에 저장돼요. (10MB까지)</div>`;
   if (focused) { const q = $("#pq"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
 }
@@ -839,6 +870,7 @@ document.addEventListener("click", e => {
   else if (a === "print" && f) pcPrint(f);
   else if (a === "open" && f) pcOpen(f);
   else if (a === "more" && f) pcMore(f);
+  else if (a === "xlopen" && f) xlOpen(f);
 });
 
 /* ---- 폰 ↔ PC 파일 주고받기 (폰에서 고쳐서 PC로 뽑기) ---- */
@@ -852,13 +884,14 @@ async function pcMore(f) {
   const a = await modal(`<h3>${FICON[f.t] || "📄"} ${esc(f.n)}</h3>
     <div class="pinfo" style="margin-top:0">${esc(shortDir(f.d))}</div>
     <div class="mact">
+      ${f.t === "excel" ? `<button data-v="xl">✏️ 폰에서 열고 고치기<small>앱 없이 여기서 칸을 고치고, PC 엑셀로 원래 모양 그대로 인쇄해요</small></button>` : ""}
       <button data-v="get">📱 폰으로 받기<small>폰에 내려받아 한글·엑셀·워드 앱으로 보거나 고쳐요</small></button>
       <button data-v="send">📤 고친 파일 보내고 인쇄<small>폰에서 고친 파일을 PC에 저장하고, 바로 PC 프린터로 뽑아요</small></button>
       <button data-v="open">🖥 PC 화면에 열기<small>사무실 PC 화면에 띄우기만 해요 (인쇄 아님)</small></button>
     </div>
     <div class="row"><button class="btn" data-x>닫기</button></div>`,
     (el, close) => { el.querySelectorAll("[data-v]").forEach(b => b.onclick = () => close(b.dataset.v)); $("[data-x]", el).onclick = () => close(null); });
-  if (a === "get") pcGet(f); else if (a === "send") pcSend(f); else if (a === "open") pcOpen(f);
+  if (a === "get") pcGet(f); else if (a === "send") pcSend(f); else if (a === "open") pcOpen(f); else if (a === "xl") xlOpen(f);
 }
 
 async function pcGet(f) {
@@ -938,6 +971,149 @@ async function pcSend(f) {
       else confirmBox("⚠ " + (r.msg || "보내지 못했어요"), "확인"); }
   } catch (e) { names.forEach(n => DB.delBlob(n)); confirmBox("⚠ 보내지 못했어요: " + (e.code || e.message || e), "확인"); }
   finally { delete PC.busy[f.p]; pcDraw(); }
+}
+
+/* ---- 엑셀 자체 뷰어: 폰에서 칸 고치기 → PC 엑셀로 인쇄 ---- */
+const XL = { f: null, data: null, si: 0, edits: new Map() };
+const colName = n => { let s = ""; while (n) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
+
+async function fetchBlobText(blob, parts) {
+  const chunks = await Promise.all(Array.from({ length: parts }, (_, k) => DB.getBlob(`${blob}-${k}`)));
+  for (let k = 0; k < parts; k++) DB.delBlob(`${blob}-${k}`);
+  if (chunks.some(c => c == null)) throw new Error("내용 일부를 받지 못했어요");
+  return chunks.join("");
+}
+
+async function xlOpen(f) {
+  PC.busy[f.p] = "xl"; pcDraw();
+  toast("PC에서 엑셀 내용을 가져오는 중…");
+  try {
+    const r = await sendCmd({ type: "xlread", path: f.p }, { onWork: m => toast(m || "PC에서 읽는 중…") });
+    if (r.state !== "done") {
+      if (r.state === "timeout") { PC.st = "none"; toast("PC가 응답하지 않아요"); }
+      else confirmBox("⚠ " + (r.msg || "열지 못했어요"), "확인");
+      return;
+    }
+    const data = JSON.parse(await fetchBlobText(r.res.blob, r.res.parts));
+    Object.assign(XL, { f, data, si: 0, edits: new Map() });
+    xlShow();
+  } catch (e) { confirmBox("⚠ 열지 못했어요: " + (e.message || e), "확인"); }
+  finally { delete PC.busy[f.p]; pcDraw(); }
+}
+
+function xlShow() {
+  let el = $("#xl");
+  if (!el) {
+    el = document.createElement("div"); el.id = "xl"; document.body.appendChild(el);
+    history.pushState({ xl: 1 }, "");
+    el.addEventListener("click", xlClick);
+  }
+  const sh = XL.data.sheets[XL.si], n = XL.edits.size;
+  const covered = new Set(), span = {};
+  for (const [r1, c1, r2, c2] of sh.merges) {
+    span[r1 + ":" + c1] = [r2 - r1 + 1, c2 - c1 + 1];
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (r !== r1 || c !== c1) covered.add(r + ":" + c);
+  }
+  const ncol = sh.colw.length;
+  let h = `<table><colgroup><col style="width:34px">${sh.colw.map(w => `<col style="width:${w ? Math.max(28, Math.min(w, 420)) : 0}px">`).join("")}</colgroup>
+    <thead><tr><th class="rn"></th>${sh.colw.map((_, c) => `<th>${colName(c + 1)}</th>`).join("")}</tr></thead><tbody>`;
+  sh.rows.forEach((row, ri) => {
+    const r = ri + 1;
+    h += `<tr><td class="rn">${r}</td>`;
+    for (let c = 1; c <= ncol; c++) {
+      if (covered.has(r + ":" + c)) continue;
+      const cell = row[c - 1], ref = colName(c) + r, key = sh.name + "!" + ref, ed = XL.edits.get(key);
+      const sp = span[r + ":" + c], attrs = sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : "";
+      const v = ed ? ed.v : (cell ? cell.v : ""), formula = cell && cell.f;
+      const cls = [formula ? "f" : "c", ed ? "ed" : "", cell && (cell.k === "n") && !ed ? "n" : ""].join(" ");
+      h += `<td class="${cls}"${attrs} data-r="${ref}">${esc(v)}</td>`;
+    }
+    h += `</tr>`;
+  });
+  h += `</tbody></table>`;
+  el.innerHTML = `<div class="xh"><button data-x="close">← 닫기</button><div class="xt">📊 ${esc(XL.f.n)}</div><button class="pr" data-x="print">🖨 인쇄</button></div>
+    <div class="xs">${XL.data.sheets.length > 1 ? XL.data.sheets.map((s, i) => `<button data-x="sheet" data-i="${i}" class="${i === XL.si ? "on" : ""}">${esc(s.name)}</button>`).join("") : ""}
+      <span class="xe">${n ? `고친 칸 <b>${n}개</b>` : "칸을 누르면 고칠 수 있어요"}</span></div>
+    <div class="xb">${h}</div>
+    <div class="xn">회색 칸은 수식이라 고칠 수 없어요 · 인쇄하면 PC 엑셀이 원본 서식 그대로 뽑고, "이름_폰수정_날짜"로 따로 저장해요${sh.more ? " · 400줄까지만 보여요" : ""}</div>`;
+}
+
+async function xlClick(e) {
+  const b = e.target.closest("[data-x]");
+  if (b) {
+    const x = b.dataset.x;
+    if (x === "close") return xlClose();
+    if (x === "sheet") { XL.si = +b.dataset.i; return xlShow(); }
+    if (x === "print") return xlPrint();
+  }
+  const td = e.target.closest("td[data-r]"); if (!td) return;
+  const sh = XL.data.sheets[XL.si], ref = td.dataset.r, key = sh.name + "!" + ref;
+  const m = ref.match(/^([A-Z]+)(\d+)$/), r = +m[2];
+  let c = 0; for (const ch of m[1]) c = c * 26 + ch.charCodeAt(0) - 64;
+  const cell = (sh.rows[r - 1] || [])[c - 1];
+  if (cell && cell.f) return toast("수식 칸은 고칠 수 없어요 (값은 PC 엑셀이 자동 계산)");
+  const orig = cell ? cell.v : "", cur = XL.edits.has(key) ? XL.edits.get(key).v : orig;
+  const v = await modal(`<h3>${esc(sh.name)} · ${ref}</h3>
+    ${XL.edits.has(key) ? `<div class="pinfo" style="margin-top:0">원래 값: ${esc(orig) || "(빈칸)"}</div>` : ""}
+    <textarea class="xv" id="xv">${esc(cur)}</textarea>
+    <div class="row">${XL.edits.has(key) ? `<button class="btn" data-u>원래대로</button>` : ""}<button class="btn" data-x>취소</button><button class="btn pri1" data-ok>확인</button></div>`,
+    (el, close) => {
+      const t = $("#xv", el); setTimeout(() => { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }, 50);
+      $("[data-ok]", el).onclick = () => close({ v: t.value });
+      $("[data-x]", el).onclick = () => close(null);
+      const u = $("[data-u]", el); if (u) u.onclick = () => close({ undo: true });
+    });
+  if (!v) return;
+  if (v.undo || v.v === orig) XL.edits.delete(key);
+  else XL.edits.set(key, { s: sh.name, r: ref, v: v.v, k: cell ? cell.k : "s", empty: !cell || orig === "" ? 1 : 0 });
+  const scroll = $("#xl .xb"), sx = scroll.scrollLeft, sy = scroll.scrollTop;
+  xlShow(); const nb = $("#xl .xb"); nb.scrollLeft = sx; nb.scrollTop = sy;
+}
+
+async function xlClose(fromBack) {
+  if (XL.edits.size && !(await confirmBox(`고친 칸 ${XL.edits.size}개가 사라져요.\n닫을까요?`, "닫기", true))) {
+    if (fromBack) history.pushState({ xl: 1 }, "");
+    return;
+  }
+  const el = $("#xl"); if (el) el.remove();
+  XL.edits = new Map();
+  if (!fromBack && history.state && history.state.xl) history.back();
+}
+window.addEventListener("popstate", () => { if ($("#xl")) xlClose(true); });
+
+async function xlPrint() {
+  const info = PC.info || {}, printers = info.printers || [], sh = XL.data.sheets[XL.si];
+  const opt = await modal(`<h3>🖨 PC 엑셀로 인쇄</h3>
+    <div class="pfn">📊 ${esc(XL.f.n)}<br><small style="font-weight:500">${XL.edits.size ? `고친 칸 ${XL.edits.size}개 반영` : "고친 칸 없음 (원본 그대로)"}</small></div>
+    <label>인쇄 범위</label>
+    <select id="xsc"><option value="sheet">이 시트만 (${esc(sh.name)})</option>${XL.data.sheets.length > 1 ? `<option value="all">전체 시트</option>` : ""}</select>
+    <label>매수</label>
+    <div class="cnt"><button data-d="-1">−</button><b id="pcn">1</b><button data-d="1">＋</button></div>
+    <label>프린터</label>
+    <select id="ppr">${printers.length ? printers.map(p => `<option value="${esc(p)}" ${p === info.def ? "selected" : ""}>${esc(p)}${p === info.def ? " (기본)" : ""}</option>`).join("")
+      : `<option value="">PC 기본 프린터</option>`}</select>
+    <label class="chk"><input type="checkbox" id="xonly"> 인쇄는 안 하고 PC에 저장만</label>
+    <div class="row"><button class="btn" data-x>취소</button><button class="btn pri1" data-ok>인쇄</button></div>`,
+    (el, close) => {
+      let n = 1;
+      el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
+      $("#xonly", el).onchange = e => { $("[data-ok]", el).textContent = e.target.checked ? "저장" : "인쇄"; };
+      $("[data-x]", el).onclick = () => close(null);
+      $("[data-ok]", el).onclick = () => close({ copies: n, printer: $("#ppr", el).value, scope: $("#xsc", el).value, print: !$("#xonly", el).checked });
+    });
+  if (!opt) return;
+  const btn = $('#xl [data-x="print"]'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin">⏳</span> 보내는 중'; }
+  toast(opt.print ? "PC로 인쇄 요청을 보냈어요…" : "PC로 저장 요청을 보냈어요…");
+  const r = await sendCmd({ type: "xlprint", path: XL.f.p, edits: [...XL.edits.values()], sheet: sh.name, scope: opt.scope,
+    copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer, print: opt.print },
+    { wait: 30000, onWork: m => toast(m || "PC 엑셀에서 고치는 중…") });
+  if (btn) { btn.disabled = false; btn.textContent = "🖨 인쇄"; }
+  if (r.state === "done") {
+    XL.edits = new Map(); xlClose();
+    await confirmBox(r.msg || "다 됐어요", "확인");
+    if (PC.q) pcSearch();
+  } else if (r.state === "timeout") toast("PC가 응답하지 않아요");
+  else confirmBox("⚠ " + (r.msg || "인쇄하지 못했어요"), "확인");
 }
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "pq") { e.preventDefault(); e.target.blur(); pcSearch(); } });
 

@@ -1172,6 +1172,17 @@ class CloudSync:
                             except Exception:
                                 pass
                     continue
+                if item and item[0] == "upblob":     # 글자(JSON)를 조각내서 올리기
+                    _, text, blob, cb = item
+                    try:
+                        chunks = [text[k:k + BLOB_CHUNK] for k in range(0, len(text), BLOB_CHUNK)] or [""]
+                        for k, ch in enumerate(chunks):
+                            fs.patch_fields("blobs", f"{blob}-{k}", {"d": ch, "at": int(time.time() * 1000)})
+                    except Exception as e:
+                        cb(None, f"{type(e).__name__}: {e}")
+                    else:
+                        cb(len(chunks), None)
+                    continue
                 if item and item[0] == "upload":     # PC 파일을 폰이 받을 수 있게 조각내서 올리기
                     _, path, blob, cb = item
                     try:
@@ -1524,9 +1535,97 @@ class RemoteJobs:
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
         path = d.get("path")
-        if typ in ("print", "open", "fetchfile", "putfile") and not self.known_path(path):
+        if typ in ("print", "open", "fetchfile", "putfile", "xlread", "xlprint") and not self.known_path(path):
             return self.reply(i, "error", "그 파일을 찾을 수 없어요 (옮겨졌거나 검색 폴더 밖이에요)")
         name = os.path.basename(path or "")
+        if typ == "xlread":                          # 엑셀 내용을 폰 뷰어로
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in XL_FMT:
+                return self.reply(i, "error", "엑셀 파일(xlsx, xls)만 폰에서 열 수 있어요.")
+            self.log(who, "폰 뷰어로 열기", path)
+            self.reply(i, "working", "PC에서 엑셀 내용을 읽는 중…")
+            blob = "x" + os.urandom(8).hex()
+
+            def read_job():
+                tmp = None
+                try:
+                    src = path
+                    if ext == ".xls":            # 옛날 형식 → 엑셀로 잠깐 xlsx로 바꿔서 읽기
+                        work = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
+                        os.makedirs(work, exist_ok=True)
+                        tmp = os.path.join(work, f"xlread_{int(time.time() * 1000)}.xlsx")
+                        ok, err = xl_job({"src": path, "dst": tmp, "fmt": 51, "edits": [], "print": False})
+                        if not ok:
+                            return self.reply(i, "error", f"엑셀로 열지 못했어요 ({err})")
+                        src = tmp
+                    data = xlsx_read(src)
+                    if not data["sheets"]:
+                        return self.reply(i, "error", "보여 줄 시트가 없어요.")
+                    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+                    def sent(parts, err):
+                        if err:
+                            return self.reply(i, "error", f"내용을 보내지 못했어요 ({err})")
+                        self.reply(i, "done", "", {"blob": blob, "parts": parts, "name": name})
+                    app.cloud.cmd.put(("upblob", text, blob, sent))
+                except Exception as e:
+                    log_error(traceback.format_exc())
+                    self.reply(i, "error", f"엑셀 내용을 읽지 못했어요 ({type(e).__name__}: {e})")
+                finally:
+                    if tmp:
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
+            threading.Thread(target=read_job, daemon=True).start()
+            return
+        if typ == "xlprint":                         # 바꾼 칸만 엑셀 프로그램으로 고쳐 저장 · 인쇄
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in XL_FMT:
+                return self.reply(i, "error", "엑셀 파일만 고칠 수 있어요.")
+            try:
+                copies = max(1, min(20, int(d.get("copies") or 1)))
+            except (TypeError, ValueError):
+                copies = 1
+            edits = [xl_edit_value(e) for e in (d.get("edits") or []) if isinstance(e, dict)][:2000]
+            printer, want_print = str(d.get("printer") or ""), bool(d.get("print", True))
+            scope, sheet = ("all" if d.get("scope") == "all" else "sheet"), str(d.get("sheet") or "")
+            stem = os.path.splitext(name)[0]
+            new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
+            new_name = os.path.basename(new_path)
+            self.log(who, f"폰 뷰어로 {len(edits)}칸 고침" + (f" + 인쇄 {copies}부" if want_print else ""), new_path)
+            app.toast(f"📱 {who} 님이 폰에서 고친 엑셀" + (" 인쇄" if want_print else " 저장") + f": {new_name}", 4000)
+            self.reply(i, "working", "PC 엑셀에서 고치는 중… (20초쯤 걸려요)")
+
+            def xl_print_job():
+                names, default = list_printers()
+                target = printer or default
+                swap = bool(want_print and printer and printer != default and printer in names)
+                try:
+                    with PRINT_LOCK:
+                        if swap and not set_default_printer(printer):
+                            return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
+                        try:
+                            ok, err = xl_job({"src": path, "dst": new_path, "fmt": XL_FMT[ext], "edits": edits,
+                                              "print": want_print, "copies": copies, "scope": scope, "sheet": sheet})
+                        finally:
+                            if swap:
+                                set_default_printer(default)
+                    if not ok:
+                        return self.reply(i, "error", f"엑셀에서 고치지 못했어요.\n({err})")
+                    files = app.indexer.files
+                    if files is not None and os.path.exists(new_path):
+                        files.append((norm(new_name), new_name, new_path, "excel", time.time(),
+                                      norm(os.path.dirname(new_path))))
+                    msg = f"💾 PC에 저장했어요: {new_name}"
+                    if want_print:
+                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부"
+                    self.reply(i, "done", msg)
+                except Exception as e:
+                    log_error(traceback.format_exc())
+                    self.reply(i, "error", f"엑셀 작업 중 오류 ({type(e).__name__}: {e})")
+            threading.Thread(target=xl_print_job, daemon=True).start()
+            return
         if typ == "fetchfile":                       # 폰으로 보내기
             try:
                 size = os.path.getsize(path)
@@ -1717,6 +1816,257 @@ class Tray:
         except Exception:
             pass
         self.icon = None
+
+
+# ================================================================ 엑셀: 폰 자체 뷰어용 읽기 · 엑셀 프로그램으로 고치고 인쇄
+XL_MAX_ROWS, XL_MAX_COLS = 400, 40
+XL_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+XL_RNS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+XL_DATE_IDS = set(range(14, 23)) | set(range(45, 48)) | {27, 30, 36, 50, 57}
+
+
+def col_name(n):
+    """1 → A, 27 → AA"""
+    s = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def split_ref(ref):
+    """'B12' → (12, 2)"""
+    i = 0
+    while i < len(ref) and ref[i].isalpha():
+        i += 1
+    col = 0
+    for ch in ref[:i].upper():
+        col = col * 26 + ord(ch) - 64
+    return int(ref[i:]), col
+
+
+def _xl_num_text(v, fmt_code, is_date):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if is_date:
+        try:
+            import datetime
+            d = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=x)
+            return d.strftime("%Y-%m-%d %H:%M") if x % 1 else d.strftime("%Y-%m-%d")
+        except (OverflowError, ValueError):
+            return str(v)
+    code = (fmt_code or "").lower()
+    if "%" in code:
+        dec = len(code.split(".")[1].split("%")[0]) if "." in code else 0
+        return f"{x * 100:.{dec}f}%"
+    if "#,##0" in code:
+        dec = len(code.split(".")[1].split(";")[0].strip("_)\\\" ")) if "." in code.split(";")[0] else 0
+        return f"{x:,.{min(dec, 6)}f}"
+    if "0." in code and "#" not in code:
+        dec = len(code.split(".")[1].split(";")[0])
+        return f"{x:.{min(dec, 6)}f}"
+    if x == int(x) and abs(x) < 1e15:
+        return str(int(x))
+    return f"{x:.10g}"
+
+
+def xlsx_read(path):
+    """xlsx 파일 → 폰 뷰어에 보낼 내용 {sheets: [{name, rows, merges, colw, more}]}"""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(path)
+    names = set(z.namelist())
+
+    def xml(n):
+        return ET.fromstring(z.read(n)) if n in names else None
+    shared = []
+    sst = xml("xl/sharedStrings.xml")
+    if sst is not None:
+        for si in sst.findall(XL_NS + "si"):
+            parts = [si.find(XL_NS + "t")] + [r.find(XL_NS + "t") for r in si.findall(XL_NS + "r")]
+            shared.append("".join(t.text or "" for t in parts if t is not None))   # 읽는 법(rPh)은 빼고
+    fmts, xfs = {}, []
+    st = xml("xl/styles.xml")
+    if st is not None:
+        nf = st.find(XL_NS + "numFmts")
+        for f in (nf if nf is not None else []):
+            fmts[int(f.get("numFmtId"))] = f.get("formatCode") or ""
+        cx = st.find(XL_NS + "cellXfs")
+        for x in (cx if cx is not None else []):
+            xfs.append(int(x.get("numFmtId") or 0))
+
+    def fmt_of(sidx):
+        fid = xfs[sidx] if 0 <= sidx < len(xfs) else 0
+        code = fmts.get(fid, {9: "0%", 10: "0.00%", 3: "#,##0", 4: "#,##0.00", 2: "0.00"}.get(fid, ""))
+        low = code.lower().replace("[red]", "")
+        is_date = fid in XL_DATE_IDS or (fid in fmts and any(k in low for k in ("yy", "mm-", "dd", "m/d", "d/m"))
+                                         and "0.0" not in low)
+        return code, is_date
+    wb = xml("xl/workbook.xml")
+    rels = xml("xl/_rels/workbook.xml.rels")
+    rmap = {r.get("Id"): r.get("Target") for r in (rels if rels is not None else [])}
+    sheets = []
+    for sh in wb.find(XL_NS + "sheets"):
+        if sh.get("state") in ("hidden", "veryHidden"):
+            continue
+        tgt = rmap.get(sh.get(XL_RNS + "id"), "")
+        tgt = tgt.lstrip("/") if tgt.startswith("/") else "xl/" + tgt
+        root = xml(tgt)
+        if root is None:
+            continue
+        cells, max_r, max_c = {}, 0, 0
+        sd = root.find(XL_NS + "sheetData")
+        for row in (sd if sd is not None else []):
+            for c in row.findall(XL_NS + "c"):
+                ref = c.get("r")
+                if not ref:
+                    continue
+                r, col = split_ref(ref)
+                t = c.get("t")
+                v = c.find(XL_NS + "v")
+                f = c.find(XL_NS + "f")
+                text, kind = "", "s"
+                if t == "s" and v is not None:
+                    try:
+                        text = shared[int(v.text)]
+                    except (ValueError, IndexError, TypeError):
+                        text = ""
+                elif t == "inlineStr":
+                    text = "".join(x.text or "" for x in c.iter(XL_NS + "t"))
+                elif t in ("str", "e") and v is not None:
+                    text = v.text or ""
+                elif t == "b" and v is not None:
+                    text = "TRUE" if v.text == "1" else "FALSE"
+                elif v is not None and v.text is not None:
+                    code, is_date = fmt_of(int(c.get("s") or 0))
+                    text, kind = _xl_num_text(v.text, code, is_date), ("d" if is_date else "n")
+                if not text and f is None:
+                    continue
+                if r > XL_MAX_ROWS or col > XL_MAX_COLS:
+                    continue
+                cell = {"v": text, "k": kind}
+                if f is not None:
+                    cell["f"] = 1
+                cells[(r, col)] = cell
+                max_r, max_c = max(max_r, r), max(max_c, col)
+        merges = []
+        mc = root.find(XL_NS + "mergeCells")
+        for m in (mc if mc is not None else []):
+            a, _, b = (m.get("ref") or "").partition(":")
+            if not b:
+                continue
+            (r1, c1), (r2, c2) = split_ref(a), split_ref(b)
+            if r1 > XL_MAX_ROWS or c1 > XL_MAX_COLS:
+                continue
+            r2, c2 = min(r2, XL_MAX_ROWS), min(c2, XL_MAX_COLS)
+            merges.append([r1, c1, r2, c2])
+            max_r, max_c = max(max_r, r2), max(max_c, c2)
+        colw = {}
+        cols = root.find(XL_NS + "cols")
+        for cdef in (cols if cols is not None else []):
+            try:
+                w = float(cdef.get("width") or 0)
+                hid = cdef.get("hidden") == "1"
+                for k in range(int(cdef.get("min")), min(int(cdef.get("max")), XL_MAX_COLS) + 1):
+                    colw[k] = 0 if hid else round(w * 7 + 5)
+            except (TypeError, ValueError):
+                pass
+        rows = [[cells.get((r, c)) for c in range(1, max_c + 1)] for r in range(1, max_r + 1)]
+        sheets.append({"name": sh.get("name"), "rows": rows, "merges": merges,
+                       "colw": [colw.get(c, 64) for c in range(1, max_c + 1)],
+                       "more": len(sd) > XL_MAX_ROWS if sd is not None else False})
+    return {"sheets": sheets}
+
+
+def run_ps_encoded(script, timeout=180):
+    """파워셸 스크립트 실행 (실행 정책에 막히지 않게 인코딩해서 넘김) → 출력 글자"""
+    enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                       creationflags=NO_WINDOW, capture_output=True, timeout=timeout)
+    out = r.stdout or b""
+    for enc_name in ("utf-8", "cp949"):
+        try:
+            return out.decode(enc_name).strip()
+        except UnicodeDecodeError:
+            continue
+    return out.decode("utf-8", "replace").strip()
+
+
+def xl_job(job):
+    """엑셀 프로그램을 (보이지 않게) 열어 job을 처리. job: src, dst, fmt, edits, print, copies, scope, sheet"""
+    work = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
+    os.makedirs(work, exist_ok=True)
+    jf = os.path.join(work, f"xljob_{os.getpid()}_{int(time.time() * 1000)}.json")
+    with open(jf, "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+    script = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$j = Get-Content -LiteralPath """ + ps_str(jf) + r""" -Raw -Encoding UTF8 | ConvertFrom-Json
+$xl = $null; $wb = $null
+try {
+  $xl = New-Object -ComObject Excel.Application
+  $xl.Visible = $false; $xl.DisplayAlerts = $false; $xl.ScreenUpdating = $false
+  $wb = $xl.Workbooks.Open($j.src, 0, $true)
+  foreach ($e in $j.edits) {
+    $c = $wb.Worksheets.Item([string]$e.s).Range([string]$e.r)
+    if ($null -ne $e.num) { $c.Value2 = [double]$e.num }
+    elseif ([string]$e.v -eq '') { [void]$c.ClearContents() }
+    else { $c.Value2 = [string]$e.v }
+  }
+  if ($j.dst) { $wb.SaveAs([string]$j.dst, [int]$j.fmt) }
+  if ($j.print) {
+    if ($j.scope -eq 'all') { [void]$wb.PrintOut([Type]::Missing, [Type]::Missing, [int]$j.copies) }
+    else { [void]$wb.Worksheets.Item([string]$j.sheet).PrintOut([Type]::Missing, [Type]::Missing, [int]$j.copies) }
+  }
+  'OK'
+} catch { 'ERR ' + $_.Exception.Message }
+finally {
+  if ($wb) { try { $wb.Close($false) } catch {} }
+  if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }
+}
+"""
+    try:
+        out = run_ps_encoded(script)
+    finally:
+        try:
+            os.remove(jf)
+        except OSError:
+            pass
+    last = out.splitlines()[-1] if out else ""
+    if last.startswith("OK"):
+        return True, ""
+    return False, (last[4:] if last.startswith("ERR ") else (out[-300:] or "엑셀이 응답하지 않아요"))
+
+
+XL_FMT = {".xlsx": 51, ".xlsm": 52, ".xls": 56}
+
+
+def xl_edit_value(e):
+    """폰에서 온 고친 칸 → 엑셀에 넣을 값 (숫자 칸은 숫자로, 글자는 글자 그대로)"""
+    v = str(e.get("v") if e.get("v") is not None else "")
+    kind = e.get("k") or "s"
+    out = {"s": str(e.get("s") or ""), "r": str(e.get("r") or "")}
+    t = v.strip().replace(",", "")
+    is_num = False
+    try:
+        float(t)
+        is_num = t != "" and t.lower() not in ("nan", "inf", "-inf", "infinity")
+    except ValueError:
+        pass
+    if v.strip() == "":
+        out["v"] = ""
+    elif kind == "n" and is_num:
+        out["num"] = float(t)
+    elif kind == "d":
+        out["v"] = v                      # 날짜 칸: 엑셀이 날짜로 알아보게 그대로
+    elif kind == "s" and is_num and e.get("empty"):
+        out["num"] = float(t)             # 빈칸에 숫자를 넣으면 숫자로
+    else:
+        out["v"] = "'" + v                # 글자로 고정 (1-2 같은 게 날짜로 바뀌지 않게)
+    return out
 
 
 # ================================================================ 데이터
@@ -4607,7 +4957,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.2"
+VERSION = "3.3"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
