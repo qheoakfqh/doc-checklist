@@ -253,8 +253,14 @@ const fmtTime = ms => { const d = new Date(ms); const p = n => String(n).padStar
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const priColor = k => k ? `var(--${k})` : null;
 
+const KO_KEYS={cho:"r R s e E f a q Q t T d w W c z x v g".split(" "),jung:"k o i O j p u P h hk ho hl y n nj np nl b m ml l".split(" "),jong:" r R rt s sw sg e f fr fa fq ft fx fv fg a q qt t T d w c z x v g".split(" ")};
+const KO_COMPAT={"ㄱ":"r","ㄲ":"R","ㄳ":"rt","ㄴ":"s","ㄵ":"sw","ㄶ":"sg","ㄷ":"e","ㄸ":"E","ㄹ":"f","ㄺ":"fr","ㄻ":"fa","ㄼ":"fq","ㄽ":"ft","ㄾ":"fx","ㄿ":"fv","ㅀ":"fg","ㅁ":"a","ㅂ":"q","ㅃ":"Q","ㅄ":"qt","ㅅ":"t","ㅆ":"T","ㅇ":"d","ㅈ":"w","ㅉ":"W","ㅊ":"c","ㅋ":"z","ㅌ":"x","ㅍ":"v","ㅎ":"g","ㅏ":"k","ㅐ":"o","ㅑ":"i","ㅒ":"O","ㅓ":"j","ㅔ":"p","ㅕ":"u","ㅖ":"P","ㅗ":"h","ㅘ":"hk","ㅙ":"ho","ㅚ":"hl","ㅛ":"y","ㅜ":"n","ㅝ":"nj","ㅞ":"np","ㅟ":"nl","ㅠ":"b","ㅡ":"m","ㅢ":"ml","ㅣ":"l"};
+/* 현장 코드: 한/영 상태와 상관없이 같은 코드로 (예: '장경수' = 'wkdrudtn') */
+function normCode(code){let o="";for(const ch of String(code).trim().replace(/\s+/g,"")){const c=ch.charCodeAt(0);
+  if(c>=0xAC00&&c<=0xD7A3){const i=c-0xAC00;o+=KO_KEYS.cho[Math.floor(i/588)]+KO_KEYS.jung[Math.floor(i%588/28)]+(KO_KEYS.jong[i%28]||"").trim();}
+  else o+=KO_COMPAT[ch]||ch;}return o.toLowerCase();}
 async function hashCode(code) {
-  const norm = code.trim().replace(/\s+/g, "").toLowerCase();
+  const norm = normCode(code);
   if (crypto?.subtle) {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("dc:" + norm));
     return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -834,7 +840,7 @@ function pcDraw() {
   if (PC.st === "checking") st = `<div class="pcst"><span class="spin">⏳</span> PC 연결 확인 중…</div>`;
   else if (PC.st === "ok") st = `<div class="pcst ok">🟢 PC 연결됨 · ${esc(i.pc || "PC")} · 문서 ${(i.files ?? 0).toLocaleString()}개${i.def ? ` · 기본 프린터: ${esc(i.def)}` : ""}${
       i.allow === false ? `<br><span style="color:var(--danger)">⚠ PC 프로그램에서 '폰에서 검색·인쇄·열기 허용'이 꺼져 있어요</span>` : ""}</div>`;
-  else if (PC.st === "none") st = `<div class="pcst bad">🔴 PC가 응답하지 않아요.<br>PC가 켜져 있고, PC 체크리스트 프로그램(2.0 이상)이 실행 중이며 ☁ 연동됨 상태인지 확인해 주세요.<button data-a="hello">다시 확인</button></div>`;
+  else if (PC.st === "none") st = `<div class="pcst bad">🔴 PC가 응답하지 않아요.<br>PC가 켜져 있고, PC 체크리스트 프로그램이 ☁ 연동됨 상태인지, 아래 현장 코드가 PC와 같은지 확인해 주세요.<button data-a="hello">다시 확인</button></div>`;
   else if (!DB) st = `<div class="pcst"><span class="spin">⏳</span> 인터넷 연결 중…</div>`;
   else st = `<div class="pcst">PC 연결을 확인하려면 <button data-a="hello">확인</button></div>`;
   let list = "";
@@ -849,7 +855,8 @@ function pcDraw() {
       : `<div class="msg" style="padding:30px 10px">찾는 파일이 없어요.<br>다른 낱말로 찾아보세요.</div>`);
   } else if (PC.msg) list = `<div class="pinfo" style="color:var(--danger);white-space:pre-line">${esc(PC.msg)}</div>`;
   else list = `<div class="msg" style="padding:30px 10px">PC 안의 문서를 파일 이름으로 찾아<br><b>PC 프린터로 인쇄</b>하거나 <b>PC 화면에 열</b> 수 있어요.</div>`;
-  v.innerHTML = st + `
+  const codeLine = S.user ? `<div class="pinfo" style="margin:6px 2px 0">현장 코드: <b>${esc(normCode(S.user.code))}</b> · PC 체크리스트의 ☁ 폰 연동 코드와 같아야 해요 <button data-a="recode" style="color:var(--accent);font-weight:800;text-decoration:underline">바꾸기</button></div>` : "";
+  v.innerHTML = st + codeLine + `
     <div class="srch"><input id="pq" placeholder="파일 이름 검색 (예: 장비계획서)" enterkeyhint="search" autocomplete="off" value="${esc(keepQ)}">
       <button class="btn pri1" data-a="search">검색</button></div>
     <div class="chips">${FTYPES.map(([k, n]) => `<button data-a="type" data-t="${k}" class="${PC.t === k ? "on" : ""}">${n}</button>`).join("")}</div>
@@ -906,6 +913,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest("#pcView [data-a]"); if (!b) return;
   const a = b.dataset.a, f = PC.items?.[+b.dataset.k];
   if (a === "hello") pcHello();
+  else if (a === "recode") { confirmBox("현장 코드를 다시 넣을까요?\n(PC 체크리스트의 ⚙ → ☁ 폰 연동에 넣은 코드와 같아야 해요)", "다시 넣기").then(ok => { if (ok) { store.del("user"); location.reload(); } }); }
   else if (a === "search") pcSearch();
   else if (a === "type") { PC.t = b.dataset.t; pcDraw(); if ($("#pq").value.trim()) pcSearch(); }
   else if (a === "print" && f) pcPrint(f);
@@ -1565,7 +1573,7 @@ function renderLogin() {
   const go = async () => {
     if (!$("#lc")) return;
     const code = $("#lc").value.trim(), name = $("#ln").value.trim();
-    if (code.replace(/\s/g, "").length < 6) return ($("#le").textContent = "현장 코드는 6글자 이상으로 정해 주세요.");
+    if (normCode(code).length < 6) return ($("#le").textContent = "현장 코드는 6글자 이상으로 정해 주세요.");
     if (!name) return ($("#le").textContent = "이름을 입력해 주세요.");
     S.user = { code, name }; store.set("user", S.user); start();
   };

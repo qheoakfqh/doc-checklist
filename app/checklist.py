@@ -735,9 +735,30 @@ def http_json(method, url, body=None, token=None, form=None, timeout=15):
         raise NetError(str(e))
 
 
+KO_CHO = "r R s e E f a q Q t T d w W c z x v g".split(" ")
+KO_JUNG = "k o i O j p u P h hk ho hl y n nj np nl b m ml l".split(" ")
+KO_JONG = [""] + "r R rt s sw sg e f fr fa fq ft fx fv fg a q qt t T d w c z x v g".split(" ")
+KO_COMPAT = dict(zip("ㄱㄲㄳㄴㄵㄶㄷㄸㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅃㅄㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ",
+                     "r R rt s sw sg e E f fr fa fq ft fx fv fg a q Q qt t T d w W c z x v g "
+                     "k o i O j p u P h hk ho hl y n nj np nl b m ml l".split(" ")))
+
+
+def norm_code(code):
+    """현장 코드: 한/영 상태와 상관없이 같은 코드로 (예: '장경수' = 'wkdrudtn')"""
+    out = []
+    for ch in "".join(str(code).split()):
+        c = ord(ch)
+        if 0xAC00 <= c <= 0xD7A3:
+            i = c - 0xAC00
+            out.append(KO_CHO[i // 588] + KO_JUNG[i % 588 // 28] + KO_JONG[i % 28])
+        else:
+            out.append(KO_COMPAT.get(ch, ch))
+    return "".join(out).lower()
+
+
 def ws_id(code):
     """현장 코드 → 저장 공간 이름 (웹과 똑같이 계산)"""
-    norm = "".join(code.split()).lower()
+    norm = norm_code(code)
     return hashlib.sha256(("dc:" + norm).encode("utf-8")).hexdigest()
 
 
@@ -5394,7 +5415,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.6"
+VERSION = "3.7"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 

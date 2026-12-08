@@ -4755,8 +4755,14 @@ function setSt(s){conn=s;cst.textContent={off:"",connecting:"☁ 연결 중…",
 function dlg(html,ready){return new Promise(res=>{cmd_.innerHTML='<div class="bx">'+html+'</div>';cmd_.classList.add("on");
   const close=v=>{cmd_.classList.remove("on");cmd_.innerHTML="";res(v);};
   cmd_.onclick=e=>{if(e.target===cmd_)close(null);};ready(cmd_.firstChild,close);});}
+const KO_KEYS={cho:"r R s e E f a q Q t T d w W c z x v g".split(" "),jung:"k o i O j p u P h hk ho hl y n nj np nl b m ml l".split(" "),jong:" r R rt s sw sg e f fr fa fq ft fx fv fg a q qt t T d w c z x v g".split(" ")};
+const KO_COMPAT={"ㄱ":"r","ㄲ":"R","ㄳ":"rt","ㄴ":"s","ㄵ":"sw","ㄶ":"sg","ㄷ":"e","ㄸ":"E","ㄹ":"f","ㄺ":"fr","ㄻ":"fa","ㄼ":"fq","ㄽ":"ft","ㄾ":"fx","ㄿ":"fv","ㅀ":"fg","ㅁ":"a","ㅂ":"q","ㅃ":"Q","ㅄ":"qt","ㅅ":"t","ㅆ":"T","ㅇ":"d","ㅈ":"w","ㅉ":"W","ㅊ":"c","ㅋ":"z","ㅌ":"x","ㅍ":"v","ㅎ":"g","ㅏ":"k","ㅐ":"o","ㅑ":"i","ㅒ":"O","ㅓ":"j","ㅔ":"p","ㅕ":"u","ㅖ":"P","ㅗ":"h","ㅘ":"hk","ㅙ":"ho","ㅚ":"hl","ㅛ":"y","ㅜ":"n","ㅝ":"nj","ㅞ":"np","ㅟ":"nl","ㅠ":"b","ㅡ":"m","ㅢ":"ml","ㅣ":"l"};
+/* 현장 코드: 한/영 상태와 상관없이 같은 코드로 (예: '장경수' = 'wkdrudtn') */
+function normCode(code){let o="";for(const ch of String(code).trim().replace(/\s+/g,"")){const c=ch.charCodeAt(0);
+  if(c>=0xAC00&&c<=0xD7A3){const i=c-0xAC00;o+=KO_KEYS.cho[Math.floor(i/588)]+KO_KEYS.jung[Math.floor(i%588/28)]+(KO_KEYS.jong[i%28]||"").trim();}
+  else o+=KO_COMPAT[ch]||ch;}return o.toLowerCase();}
 async function hashCode(code){
-  const n=code.trim().replace(/\s+/g,"").toLowerCase();
+  const n=normCode(code);
   const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("dc:"+n));
   return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
 }
@@ -4767,7 +4773,7 @@ async function login(){
    +'<div class="bt"><button id="cl-x">취소</button><button class="p" id="cl-o">연결하기</button></div>',(el,close)=>{
     el.querySelector("#cl-x").onclick=()=>close(false);
     el.querySelector("#cl-o").onclick=()=>{const c=el.querySelector("#cl-c").value.trim(),n=el.querySelector("#cl-n").value.trim();
-      if(c.replace(/\s/g,"").length<6)return el.querySelector("#cl-e").textContent="현장 코드는 6글자 이상이에요.";
+      if(normCode(c).length<6)return el.querySelector("#cl-e").textContent="현장 코드는 6글자 이상이에요.";
       if(!n)return el.querySelector("#cl-e").textContent="이름을 넣어 주세요.";
       for(const st of realStores()){try{st.setItem("user",JSON.stringify({code:c,name:n}))}catch(e){}}close(true);};
   });
