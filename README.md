@@ -6,6 +6,9 @@
 **[DocChecklist.exe 받기](https://github.com/qheoakfqh/doc-checklist/releases/latest/download/DocChecklist.exe)**
 받아서 실행 → [예] 누르면 설치·업데이트 끝.
 
+## 폰·웹
+**https://qheoakfqh.github.io/doc-checklist/** (docs 폴더 = 웹. 고치면 1~2분 뒤 자동 반영)
+
 ## 구조
 - `app/checklist.py` : 실제 프로그램. 여기를 고치면 모든 PC가 **다음에 켤 때 자동으로** 새 버전을 씀.
 - `app/version.txt` : 프로그램 버전. checklist.py를 고치면 이 숫자도 올려야 PC들이 새로 받음.

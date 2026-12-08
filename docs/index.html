@@ -1,0 +1,874 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#202226">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="체크리스트">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>문서 체크리스트</title>
+<style>
+/* ---------------------------------------------------------------- 색 (라이트 / 다크) */
+:root{
+  --bg:#fffbe6; --head:#ffe58a; --head2:#f5d565; --border:#d9bf4f; --card:#efd98a;
+  --text:#3a3320; --muted:#8a7d55; --group:#9a6b00; --input:#ffffff; --chip:#fff3c4;
+  --ok:#1e8e3e; --danger:#d93025; --accent:#2f6fed; --hint:#9ca3af;
+  --panel:#ffffff; --line:#e5e7eb; --toast:#3a3320; --toastfg:#fff;
+  --red:#e53935; --orange:#f57c00; --green:#2e9d48;
+  --redl:#f4c7c5; --orangel:#f9d8b4; --greenl:#c4e4cb;
+}
+:root[data-theme="dark"]{
+  --bg:#202226; --head:#2c2f35; --head2:#3b3f46; --border:#3b3f46; --card:#373b42;
+  --text:#e7e9ec; --muted:#9aa1aa; --group:#f2c14e; --input:#2a2d33; --chip:#2c2f35;
+  --ok:#5cc97a; --danger:#ff6b6b; --accent:#5b9bff; --hint:#6f757d;
+  --panel:#24272c; --line:#363a41; --toast:#f2c14e; --toastfg:#1b1d21;
+  --red:#ef5350; --orange:#ffa726; --green:#4caf50;
+  --redl:#5a3433; --orangel:#5a4127; --greenl:#2f4a36;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{background:var(--bg);color:var(--text);font-family:"Malgun Gothic","맑은 고딕","Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR",sans-serif;font-size:15px}
+body{min-height:100vh;padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+input,select{font:inherit;color:var(--text);background:var(--input);border:1px solid var(--border);border-radius:6px;padding:9px 10px;width:100%;outline:none}
+input:focus,select:focus{border-color:var(--accent)}
+.hide{display:none!important}
+
+/* ---------------------------------------------------------------- 머리 */
+.top{position:sticky;top:0;z-index:20;background:var(--head);display:flex;align-items:center;gap:6px;
+  padding:calc(8px + env(safe-area-inset-top)) 10px 8px;border-bottom:1px solid var(--border)}
+.top .ttl{font-weight:800;font-size:16px}
+.top .who{font-size:12px;color:var(--muted);margin-left:2px}
+.top .sp{flex:1}
+.top .hb{min-width:38px;height:38px;font-size:18px;border-radius:8px}
+.top .hb:active{background:var(--head2)}
+.top a.hb{display:flex;align-items:center;justify-content:center;text-decoration:none;color:inherit}
+.sync{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px}
+.sync i{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block}
+.sync.off i{background:var(--danger)}
+
+.wrap{max-width:1400px;margin:0 auto;padding:10px}
+.tabs{display:flex;gap:4px;margin:8px 0}
+.tab{flex:1;padding:10px 0;font-weight:800;font-size:15px;background:var(--chip);color:var(--muted);border-radius:6px}
+.tab.on{background:var(--head2);color:var(--text)}
+.fold{display:flex;gap:14px;font-size:13px;color:var(--muted);margin:4px 2px 2px}
+.fold button{padding:6px 2px}
+
+/* ---------------------------------------------------------------- 카드 (2번 시안 + 진행 막대) */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:12px;align-items:start;margin-top:10px}
+.cards>.msg{grid-column:1/-1}
+.card{background:var(--bg);border:2px solid var(--c,var(--card));border-radius:4px;overflow:hidden}
+.band{display:flex;align-items:center;gap:2px;background:var(--b,var(--head2));color:var(--bf,var(--text));padding:2px 4px;min-height:44px}
+.band .ic{min-width:36px;height:40px;font-size:17px;font-weight:700;color:inherit;opacity:.95;border-radius:6px}
+.band .ic:active{background:rgba(255,255,255,.2)}
+.band .nm{font-weight:800;font-size:16px;padding:0 2px;word-break:break-all}
+.band .sp{flex:1}
+.pri{display:flex;background:var(--input);border-radius:4px;padding:1px 3px;margin-left:6px;flex:none}
+.pri button{width:24px;height:26px;font-size:13px;line-height:1}
+.pri button.on{font-size:18px}
+.prog{padding:8px 12px 0}
+.bar{height:7px;background:var(--chip);border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--c,var(--accent))}
+.pt{text-align:right;font-size:12px;color:var(--muted);margin-top:3px}
+.pt.done{color:var(--ok);font-weight:800}
+.edbar{display:flex;gap:10px;align-items:center;padding:6px 12px 0;font-size:13px;color:var(--muted)}
+.edbar button{color:var(--accent);text-decoration:underline;font-weight:700}
+.grp{font-size:12px;font-weight:800;color:var(--group);padding:10px 12px 2px}
+.it{display:flex;align-items:flex-start;gap:10px;padding:7px 12px;font-size:16px;cursor:pointer;user-select:none}
+.it:active{background:var(--chip)}
+.cb{flex:none;width:20px;height:20px;border:2px solid var(--text);border-radius:5px;margin-top:2px;position:relative}
+.it.done .cb{background:var(--ok);border-color:var(--ok)}
+.it.done .cb::after{content:"";position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid #fff;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+.it .tx{flex:1;word-break:break-all;line-height:1.35}
+.it.done .tx{text-decoration:line-through}
+.it .eb{display:flex;gap:2px;flex:none}
+.it .eb button{min-width:30px;height:28px;color:var(--muted);font-size:14px;border-radius:5px}
+.it .eb button:active{background:var(--chip)}
+.empty{font-size:13px;color:var(--muted);padding:8px 12px}
+.pad{height:8px}
+.fin{font-size:12px;color:var(--ok);padding:8px 12px 2px}
+.msg{text-align:center;color:var(--muted);padding:50px 20px;line-height:1.8;font-size:14px}
+.allok{color:var(--ok);font-weight:800;font-size:14px;margin:8px 2px 0}
+
+/* ---------------------------------------------------------------- 아래 고정 줄 */
+.foot{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--bg);border-top:1px solid var(--border);
+  display:flex;align-items:center;gap:8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+.foot select{flex:1;font-weight:700;background:var(--head);border-color:var(--border)}
+.foot .fb{font-size:13px;color:var(--muted);padding:10px 6px;white-space:nowrap}
+
+/* ---------------------------------------------------------------- 창(모달), 알림 */
+.dim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:flex-end;justify-content:center}
+@media(min-width:700px){.dim{align-items:center}}
+.sheet{background:var(--panel);color:var(--text);width:100%;max-width:520px;border-radius:14px 14px 0 0;padding:18px 16px calc(16px + env(safe-area-inset-bottom));max-height:92vh;overflow:auto}
+@media(min-width:700px){.sheet{border-radius:12px}}
+.sheet h3{font-size:17px;margin-bottom:12px}
+.sheet label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+.sheet .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
+.btn{padding:10px 16px;border-radius:8px;background:var(--chip);font-weight:700}
+.btn.pri1{background:var(--accent);color:#fff}
+.btn.dan{background:transparent;color:var(--danger)}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom));z-index:60;
+  background:var(--toast);color:var(--toastfg);padding:10px 14px;border-radius:8px;font-size:14px;display:flex;gap:14px;align-items:center;max-width:92vw}
+.toast button{color:inherit;font-weight:800;text-decoration:underline}
+
+/* ---------------------------------------------------------------- 설정 */
+.set .tpl{border:1px solid var(--line);border-radius:8px;margin-top:8px}
+.set .th{display:flex;align-items:center;gap:4px;padding:10px}
+.set .th .n{flex:1;font-weight:800}
+.set .th button,.set .ti button{min-width:30px;height:30px;color:var(--muted);border-radius:6px}
+.set .ti{display:flex;align-items:center;gap:4px;padding:4px 10px;border-top:1px solid var(--line);font-size:14px}
+.set .ti .g{font-size:11px;color:var(--group);min-width:52px}
+.set .ti .t{flex:1;word-break:break-all}
+.set .add{display:flex;gap:6px;padding:8px 10px;border-top:1px solid var(--line)}
+.set .add input:first-child{max-width:110px}
+.set .sec{margin-top:22px;font-weight:800}
+.set .note{font-size:12px;color:var(--muted);line-height:1.6;margin-top:6px}
+.set .stabs{display:flex;gap:4px;margin-bottom:6px}
+
+/* ---------------------------------------------------------------- PC 문서 (폰 → PC 검색·인쇄·열기) */
+.tab.pc{flex:1.15}
+.pcst{font-size:13px;line-height:1.6;padding:10px 12px;border-radius:8px;background:var(--chip);margin-top:6px}
+.pcst.ok{color:var(--ok)} .pcst.bad{color:var(--danger)}
+.pcst button{color:var(--accent);font-weight:800;text-decoration:underline;margin-left:4px}
+.srch{display:flex;gap:6px;margin-top:10px}
+.srch input{flex:1;font-size:16px}
+.srch .btn{white-space:nowrap}
+.chips{display:flex;gap:6px;overflow-x:auto;margin-top:8px;padding-bottom:2px}
+.chips button{flex:none;padding:6px 12px;border-radius:16px;background:var(--chip);color:var(--muted);font-size:13px;font-weight:700}
+.chips button.on{background:var(--accent);color:#fff}
+.pinfo{font-size:12px;color:var(--muted);margin:10px 2px 4px}
+.files{display:flex;flex-direction:column;gap:6px}
+.file{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 8px 8px 10px}
+.file .fi{font-size:24px;flex:none;width:30px;text-align:center}
+.file .fm{flex:1;min-width:0}
+.file .fn{font-weight:700;font-size:15px;word-break:break-all;line-height:1.3}
+.file .fd{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.file .fb2{display:flex;flex-direction:column;gap:4px;flex:none}
+.file .fb2 button{padding:7px 10px;border-radius:7px;background:var(--chip);font-size:13px;font-weight:800;white-space:nowrap}
+.file .fb2 button.pr{background:var(--accent);color:#fff}
+.file .fb2 button:disabled{opacity:.5}
+.pcnote{font-size:12px;color:var(--muted);line-height:1.7;margin:18px 2px 10px}
+.pcnote a{color:var(--accent);font-weight:700}
+.cnt{display:flex;align-items:center;gap:0;border:1px solid var(--border);border-radius:8px;width:max-content}
+.cnt button{width:52px;height:44px;font-size:22px;font-weight:800}
+.cnt b{min-width:56px;text-align:center;font-size:20px}
+.pfn{font-weight:800;word-break:break-all;background:var(--chip);border-radius:8px;padding:10px;font-size:14px}
+.spin{display:inline-block;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+/* ---------------------------------------------------------------- 로그인 */
+.login{max-width:420px;margin:0 auto;padding:40px 20px}
+.login h1{font-size:22px;margin-bottom:6px}
+.login p{color:var(--muted);font-size:14px;line-height:1.7}
+.login .btn{width:100%;margin-top:18px;padding:13px}
+.err{color:var(--danger);font-size:13px;margin-top:8px;min-height:18px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="module">
+/* ==================================================================
+   문서 체크리스트 (웹) — PC·폰 실시간 연동
+   - 현장 코드로 저장 공간을 나눔 (코드를 아는 기기끼리만 같은 체크리스트)
+   - 저장: Firebase Firestore  /workspaces/{코드의 해시}/templates · tasks
+================================================================== */
+const firebaseConfig = {
+  apiKey: "AIzaSyD2i1TmOXx8K8b_DOtjuT6rU0Fyux3gg-k",
+  authDomain: "kyoungsoolist.firebaseapp.com",
+  projectId: "kyoungsoolist",
+  storageBucket: "kyoungsoolist.firebasestorage.app",
+  messagingSenderId: "823374289590",
+  appId: "1:823374289590:web:8748d20a692d5e96a26417",
+};
+const SDK = "https://www.gstatic.com/firebasejs/10.12.2/";
+const MOCK = new URLSearchParams(location.search).has("mock");   // 시험용
+const DEFAULT_GROUPS = ["필요 서류", "할 일"];
+const PRI = { red: "긴급", orange: "중요", green: "보통" };
+const RANK = { red: 0, orange: 1, green: 2 };
+
+/* ---------------------------------------------------------------- 작은 도구 */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const store = {
+  get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+const grp = it => it.group || DEFAULT_GROUPS[0];
+const progress = t => { const its = t.items || []; return [its.filter(i => i.done).length, its.length]; };
+const groupsOf = items => [...new Set(items.map(grp))];
+const fmtTime = ms => { const d = new Date(ms); const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+const priColor = k => k ? `var(--${k})` : null;
+
+async function hashCode(code) {
+  const norm = code.trim().replace(/\s+/g, "").toLowerCase();
+  if (crypto?.subtle) {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("dc:" + norm));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  let h = 0; for (const c of norm) h = (h * 31 + c.charCodeAt(0)) >>> 0;   // (시험용 대체)
+  return h.toString(16).padStart(64, "0");
+}
+
+/* ---------------------------------------------------------------- 저장소 연결 */
+let DB = null;
+
+async function connectReal(ws) {
+  const [{ initializeApp }, A, F] = await Promise.all([
+    import(SDK + "firebase-app.js"), import(SDK + "firebase-auth.js"), import(SDK + "firebase-firestore.js")]);
+  const app = initializeApp(firebaseConfig);
+  let db;
+  try {  // 인터넷이 끊겨도 체크한 내용을 기기에 저장해 뒀다가 나중에 올림
+    db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) });
+  } catch { db = F.getFirestore(app); }
+  const auth = A.getAuth(app);
+  await new Promise(res => { const u = A.onAuthStateChanged(auth, x => { u(); res(x); }); });
+  if (!auth.currentUser) await A.signInAnonymously(auth);
+  const col = c => F.collection(db, "workspaces", ws, c);
+  const ref = (c, id) => F.doc(db, "workspaces", ws, c, id);
+  // 바뀔 때마다 표시 번호(rev)를 올려서, PC 프로그램이 이것 하나만 보고 바뀐 걸 알게 함
+  const meta = F.doc(db, "workspaces", ws, "meta", "state");
+  const bump = () => F.setDoc(meta, { rev: Date.now() }, { merge: true }).catch(() => {});
+  const after = p => { bump(); return p; };
+  return {
+    sub: (c, cb, onErr) => F.onSnapshot(col(c), { includeMetadataChanges: true }, snap => {
+      setSync(!snap.metadata.fromCache || navigator.onLine);
+      cb(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, onErr),
+    put: (c, id, data) => after(F.setDoc(ref(c, id), data)),
+    patch: (c, id, data) => after(F.updateDoc(ref(c, id), data)),
+    del: (c, id) => after(F.deleteDoc(ref(c, id))),
+    async batch(ops) {
+      for (let i = 0; i < ops.length; i += 400) {
+        const b = F.writeBatch(db);
+        for (const o of ops.slice(i, i + 400)) o.del ? b.delete(ref(o.c, o.id)) : b.set(ref(o.c, o.id), o.data);
+        await b.commit();
+      }
+      bump();
+    },
+    newId: () => F.doc(col("tasks")).id,
+    // 폰 → PC 요청: 요청서를 남기고, PC가 알아채도록 표시 번호(cmd)를 올림
+    cmd(data) {
+      const r = F.doc(col("cmds"));
+      F.setDoc(r, data).catch(() => {});
+      F.setDoc(meta, { cmd: Date.now() }, { merge: true }).catch(() => {});
+      return r.id;
+    },
+    watch: (id, cb) => F.onSnapshot(ref("cmds", id), s => cb(s.data()), () => {}),
+    setCmd: (id, data) => F.updateDoc(ref("cmds", id), data).catch(() => {}),
+  };
+}
+
+function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
+  const key = "mock:" + ws, data = store.get(key, { templates: {}, tasks: {} }), subs = { templates: [], tasks: [] };
+  const fire = c => { store.set(key, data); subs[c].forEach(cb => cb(Object.entries(data[c]).map(([id, v]) => ({ id, ...v })))); };
+  return {
+    sub(c, cb) { subs[c].push(cb); setTimeout(() => fire(c)); return () => {}; },
+    async put(c, id, v) { data[c][id] = JSON.parse(JSON.stringify(v)); fire(c); },
+    async patch(c, id, v) { data[c][id] = { ...data[c][id], ...JSON.parse(JSON.stringify(v)) }; fire(c); },
+    async del(c, id) { delete data[c][id]; fire(c); },
+    async batch(ops) { for (const o of ops) o.del ? delete data[o.c][o.id] : (data[o.c][o.id] = JSON.parse(JSON.stringify(o.data))); fire("templates"); fire("tasks"); },
+    newId: () => Math.random().toString(36).slice(2, 12) + Date.now().toString(36),
+    // 시험용 가짜 PC
+    cmd(d) {
+      const id = "c" + Math.random().toString(36).slice(2), files = ["1톤 장비계획서.docx", "2톤 장비계획서.hwp", "장비허가서 양식.xlsx", "현장 사진.jpg", "안전교육.pptx", "MSDS.pdf"];
+      const T = { docx: "word", hwp: "hwp", xlsx: "excel", jpg: "image", pptx: "ppt", pdf: "pdf" };
+      cmds[id] = { ...d };
+      if (new URLSearchParams(location.search).has("nopc")) return id;
+      setTimeout(() => {
+        let r;
+        if (d.type === "hello") r = { state: "done", res: { pc: "DESKTOP-현장", ver: "2.0", printers: ["사무실 프린터", "현장 복합기 (2층)"], def: "사무실 프린터", allow: true, files: 1234 } };
+        else if (d.type === "search") { const q = d.q.replace(/\s/g, ""); const it = files.filter(n => n.replace(/\s/g, "").includes(q) || q === "전체").map((n, k) => ({ n, p: "C:\\Users\\USER\\Documents\\현장서류\\" + n, t: T[n.split(".").pop()], m: Date.now() - k * 86400000, d: "C:\\Users\\USER\\Documents\\현장서류" })).filter(x => d.t === "all" || x.t === d.t);
+          r = { state: "done", msg: it.length + "개 찾음", res: { items: it, total: it.length } }; }
+        else if (d.type === "print") { r = { state: "working", msg: "PC에서 인쇄 준비 중…" }; cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
+          setTimeout(() => { cmds[id] = { ...cmds[id], state: "done", msg: `🖨 인쇄 보냈어요 · ${d.printer || "사무실 프린터"} · ${d.copies}부` }; watchers[id]?.(cmds[id]); }, 1200); return; }
+        else r = { state: "done", msg: "🖥 PC 화면에 열었어요" };
+        cmds[id] = { ...cmds[id], ...r }; watchers[id]?.(cmds[id]);
+      }, 700);
+      return id;
+    },
+    watch(id, cb) { watchers[id] = cb; cb(cmds[id]); return () => delete watchers[id]; },
+    setCmd(id, v) { cmds[id] = { ...cmds[id], ...v }; },
+  };
+}
+const cmds = {}, watchers = {};
+
+/* ---------------------------------------------------------------- 상태 */
+const S = {
+  user: store.get("user"),       // {code, name}
+  templates: [], tasks: [], loaded: { templates: false, tasks: false },
+  view: "active", edit: new Set(), histOpen: new Set(),
+  collapsed: store.get("collapsed", {}),
+  online: navigator.onLine,
+};
+const theme = store.get("theme", "dark");
+document.documentElement.dataset.theme = theme;
+
+function setSync(ok) {
+  S.online = ok && navigator.onLine;
+  const el = $("#sync"); if (!el) return;
+  el.className = "sync" + (S.online ? "" : " off");
+  el.innerHTML = `<i></i>${S.online ? "실시간 연결" : "오프라인 · 연결되면 자동 저장"}`;
+}
+addEventListener("online", () => setSync(true));
+addEventListener("offline", () => setSync(false));
+
+const write = p => Promise.resolve(p).catch(e => toast("저장하지 못했어요: " + (e?.code || e?.message || e)));
+
+/* ---------------------------------------------------------------- 알림 / 창 */
+let toastTimer;
+function toast(msg, undo) {
+  document.querySelectorAll(".toast").forEach(t => t.remove());
+  const el = document.createElement("div"); el.className = "toast";
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button>되돌리기</button>' : ""}`;
+  if (undo) el.querySelector("button").onclick = () => { el.remove(); undo(); };
+  document.body.appendChild(el);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), undo ? 6000 : 2500);
+}
+
+function modal(html, onReady) {
+  return new Promise(resolve => {
+    const dim = document.createElement("div"); dim.className = "dim";
+    dim.innerHTML = `<div class="sheet">${html}</div>`;
+    const close = v => { dim.remove(); resolve(v); };
+    dim.addEventListener("click", e => { if (e.target === dim) close(null); });
+    document.body.appendChild(dim);
+    onReady?.(dim.firstElementChild, close);
+  });
+}
+
+function ask({ title, label = "", value = "", groups = null, group = null, ok = "확인" }) {
+  const gopts = groups ? [...new Set([...DEFAULT_GROUPS, ...groups])] : [];
+  return modal(`<h3>${esc(title)}</h3>
+    ${label ? `<label>${esc(label)}</label>` : ""}<input id="mv" value="${esc(value)}" autocomplete="off">
+    ${groups ? `<label>구분 (고르거나 직접 입력)</label><input id="mg" list="mgl" value="${esc(group || DEFAULT_GROUPS[0])}">
+      <datalist id="mgl">${gopts.map(g => `<option value="${esc(g)}">`).join("")}</datalist>` : ""}
+    <div class="row"><button class="btn" data-x>취소</button><button class="btn pri1" data-ok>${esc(ok)}</button></div>`,
+    (el, close) => {
+      const v = $("#mv", el); setTimeout(() => { v.focus(); v.select(); }, 50);
+      const done = () => { const t = v.value.trim(); if (!t) return v.focus();
+        close(groups ? { text: t, group: ($("#mg", el).value.trim() || DEFAULT_GROUPS[0]) } : t); };
+      $("[data-ok]", el).onclick = done; $("[data-x]", el).onclick = () => close(null);
+      el.addEventListener("keydown", e => { if (e.key === "Enter") done(); if (e.key === "Escape") close(null); });
+    });
+}
+
+function confirmBox(msg, ok = "예", danger = false) {
+  return modal(`<h3 style="white-space:pre-line;font-weight:600;font-size:15px;line-height:1.6">${esc(msg)}</h3>
+    <div class="row"><button class="btn" data-x>아니요</button><button class="btn ${danger ? "dan" : "pri1"}" data-ok>${esc(ok)}</button></div>`,
+    (el, close) => { $("[data-ok]", el).onclick = () => close(true); $("[data-x]", el).onclick = () => close(false); });
+}
+
+/* ---------------------------------------------------------------- 그리기 */
+const root = $("#root");
+
+function render() {
+  if (!S.user) return renderLogin();
+  if (!$("#main")) renderShell();
+  const active = S.tasks.filter(t => t.status !== "done");
+  const done = S.tasks.filter(t => t.status === "done").sort((a, b) => (b.finished || 0) - (a.finished || 0));
+  $("#tabA").textContent = `진행중  ${active.length}`;
+  $("#tabD").textContent = `완료  ${done.length}`;
+  $("#tabA").classList.toggle("on", S.view === "active");
+  $("#tabD").classList.toggle("on", S.view === "done");
+  $("#tabP").classList.toggle("on", S.view === "pc");
+  const isPc = S.view === "pc";
+  $("#pcView").classList.toggle("hide", !isPc);
+  $("#cards").classList.toggle("hide", isPc);
+  $(".foot").classList.toggle("hide", isPc);
+  if (isPc) { $("#foldBar").classList.add("hide"); $("#allOk").classList.add("hide"); if (!$("#pcView").firstChild) pcDraw(); return; }
+  $("#footBtn").textContent = S.view === "done" ? "🗑 기록 모두 비우기" : "✔ 다 끝난 것 완료로";
+  const sel = $("#addSel");
+  const tpls = [...S.templates].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  sel.innerHTML = `<option value="">＋ 체크리스트 추가</option>` + tpls.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  const cards = $("#cards");
+  $("#foldBar").classList.toggle("hide", !(S.view === "done" ? done.length : active.length));
+  if (!S.loaded.tasks) { cards.innerHTML = `<div class="msg">불러오는 중…</div>`; return; }
+  if (S.view === "done") {
+    cards.innerHTML = done.length ? done.map(histCard).join("")
+      : `<div class="msg">완료된 체크리스트가 없어요.<br>진행중 탭에서 다 체크한 카드의 ✕를 누르면 여기로 옮겨져요.</div>`;
+    $("#allOk").classList.add("hide");
+    return;
+  }
+  if (!active.length) {
+    cards.innerHTML = S.templates.length
+      ? `<div class="msg">아래 [＋ 체크리스트 추가]에서 할 체크리스트를 골라 주세요.<br>같은 체크리스트도 여러 번 추가할 수 있어요.<br>(예: 1톤 장비계획서, 2톤 장비계획서)</div>`
+      : `<div class="msg">만들어 둔 체크리스트 원본이 없어요.<br>위쪽 ⚙ 설정에서 원본을 만들거나<br>PC 프로그램 내용을 가져오세요.</div>`;
+    $("#allOk").classList.add("hide");
+    return;
+  }
+  const sorted = [...active].sort((a, b) => (RANK[a.priority] ?? 3) - (RANK[b.priority] ?? 3) || (a.created || 0) - (b.created || 0));
+  const allDone = sorted.every(t => { const [d, n] = progress(t); return n && d === n; });
+  $("#allOk").classList.toggle("hide", !allDone);
+  cards.innerHTML = sorted.map(taskCard).join("");
+}
+
+function taskCard(t) {
+  const [d, n] = progress(t), all = n > 0 && d === n;
+  const collapsed = !!S.collapsed[t.id], editing = S.edit.has(t.id) && !collapsed;
+  const col = priColor(t.priority) || (all ? "var(--ok)" : null);
+  const style = col ? `--c:${col};--b:${col};--bf:#fff` : "";
+  const dots = Object.keys(PRI).map(k => `<button data-act="pri" data-k="${k}" class="${t.priority === k ? "on" : ""}"
+     style="color:${t.priority === k ? `var(--${k})` : `var(--${k}l)`}" title="중요도: ${PRI[k]}">●</button>`).join("");
+  let h = `<div class="card" data-id="${t.id}" style="${style}">
+    <div class="band">
+      <button class="ic" data-act="fold" title="${collapsed ? "펼치기" : "접기"}">${collapsed ? "▸" : "▾"}</button>
+      <span class="nm" data-act="rename">${all ? "✔ " : ""}${esc(t.name)}</span>
+      <span class="pri">${dots}</span><span class="sp"></span>
+      <button class="ic" data-act="additem" title="항목 추가">＋</button>
+      <button class="ic" data-act="edit" title="${editing ? "편집 끝내기" : "편집"}">${editing ? "✔" : "✎"}</button>
+      <button class="ic" data-act="close" title="${all ? "완료로 보내기" : "삭제"}">✕</button>
+    </div>`;
+  if (n) h += `<div class="prog"><div class="bar"><i style="width:${d / n * 100}%"></i></div>
+      <div class="pt ${all ? "done" : ""}">${all ? "✔ 모두 완료" : `남은 항목 ${n - d}개`} · ${d}/${n}</div></div>`;
+  if (editing) h += `<div class="edbar"><button data-act="rename">✎ 카드 이름 바꾸기</button><span>· 항목 옆 버튼으로 수정</span></div>`;
+  if (!collapsed) {
+    const items = t.items || [];
+    if (!items.length) h += `<div class="empty">(항목 없음 — ＋로 추가)</div>`;
+    for (const g of groupsOf(items)) {
+      h += `<div class="grp">${esc(g)}</div>`;
+      items.forEach((it, i) => {
+        if (grp(it) !== g) return;
+        h += `<div class="it ${it.done ? "done" : ""}" data-act="toggle" data-i="${i}"><span class="cb"></span><span class="tx">${esc(it.text)}</span>
+          ${editing ? `<span class="eb"><button data-act="iedit" data-i="${i}">✎</button><button data-act="iup" data-i="${i}">▲</button><button data-act="idown" data-i="${i}">▼</button><button data-act="idel" data-i="${i}">🗑</button></span>` : ""}</div>`;
+      });
+    }
+  }
+  return h + `<div class="pad"></div></div>`;
+}
+
+function histCard(t) {
+  const open = S.histOpen.has(t.id), col = priColor(t.priority);
+  const style = col ? `--c:${col};--b:${col};--bf:#fff` : "";
+  let h = `<div class="card" data-id="${t.id}" style="${style}">
+    <div class="band">
+      <button class="ic" data-act="hopen">${open ? "▾" : "▸"}</button>
+      <span class="nm" data-act="hopen">${esc(t.name)}</span><span class="sp"></span>
+      <button class="ic" data-act="restore" title="다시 진행중으로">↩</button>
+      <button class="ic" data-act="hdel" title="기록 삭제">🗑</button>
+    </div><div class="fin">✔ ${t.finished ? fmtTime(t.finished) : "-"} 완료</div>`;
+  if (open) {
+    const items = t.items || [];
+    for (const g of groupsOf(items)) {
+      h += `<div class="grp">${esc(g)}</div>`;
+      items.forEach(it => { if (grp(it) === g) h += `<div class="it ${it.done ? "done" : ""}" style="cursor:default"><span class="cb"></span><span class="tx" style="${it.done ? "" : "color:var(--danger)"}">${esc(it.text)}</span></div>`; });
+    }
+  }
+  return h + `<div class="pad"></div></div>`;
+}
+
+function renderShell() {
+  root.innerHTML = `<div id="main">
+  <div class="top"><span class="ttl">📋 체크리스트</span><span class="who">${esc(S.user.name)}님</span><span class="sp"></span>
+    <span id="sync" class="sync"><i></i>연결 중</span>
+    <a class="hb" href="plan.html" title="IFC 뷰어 · 양중 작업계획서">🏗</a>
+    <button class="hb" id="themeBtn" title="라이트/다크 모드">${theme === "dark" ? "☀" : "🌙"}</button>
+    <button class="hb" id="setBtn" title="설정">⚙</button></div>
+  <div class="wrap">
+    <div class="tabs"><button class="tab" id="tabA">진행중</button><button class="tab" id="tabD">완료</button><button class="tab pc" id="tabP">🖥 PC 문서</button></div>
+    <div id="pcView" class="hide"></div>
+    <div class="fold" id="foldBar"><button data-fold="0">▾ 전부 펼치기</button><button data-fold="1">▸ 전부 접기</button></div>
+    <div class="allok hide" id="allOk">🎉 모두 완료! ✕를 누르면 완료 탭으로 옮겨져요</div>
+    <div class="cards" id="cards"></div>
+  </div>
+  <div class="foot"><select id="addSel"></select><button class="fb" id="footBtn"></button></div></div>`;
+  setSync(navigator.onLine);
+  $("#tabA").onclick = () => { S.view = "active"; render(); scrollTo(0, 0); };
+  $("#tabD").onclick = () => { S.view = "done"; render(); scrollTo(0, 0); };
+  $("#tabP").onclick = () => { S.view = "pc"; render(); scrollTo(0, 0); pcEnter(); };
+  $("#themeBtn").onclick = () => { store.set("theme", theme === "dark" ? "light" : "dark"); location.reload(); };
+  $("#setBtn").onclick = openSettings;
+  $("#addSel").onchange = e => { const id = e.target.value; e.target.value = ""; if (id) addTask(id); };
+  $("#footBtn").onclick = () => S.view === "done" ? clearHistory() : archiveAllDone();
+  $("#foldBar").onclick = e => { const b = e.target.closest("[data-fold]"); if (b) foldAll(b.dataset.fold === "1"); };
+  $("#cards").addEventListener("click", onCardClick);
+}
+
+/* ---------------------------------------------------------------- 카드 동작 */
+const findTask = id => S.tasks.find(t => t.id === id);
+const saveItems = (t, items) => write(DB.patch("tasks", t.id, { items }));
+
+async function onCardClick(e) {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const card = b.closest(".card"), t = findTask(card?.dataset.id); if (!t) return;
+  const act = b.dataset.act, i = +b.dataset.i;
+  e.stopPropagation();
+  if (act === "toggle") {
+    const items = t.items.map((x, k) => k === i ? { ...x, done: !x.done } : x);
+    t.items = items; render(); saveItems(t, items);
+  } else if (act === "fold") {
+    S.collapsed[t.id] = !S.collapsed[t.id]; if (!S.collapsed[t.id]) delete S.collapsed[t.id];
+    store.set("collapsed", S.collapsed); render();
+  } else if (act === "pri") {
+    const k = b.dataset.k, v = t.priority === k ? null : k;
+    t.priority = v; render(); write(DB.patch("tasks", t.id, { priority: v }));
+  } else if (act === "rename") {
+    const v = await ask({ title: "카드 이름 바꾸기", label: `원본: ${t.template || "-"} (원본은 안 바뀜)`, value: t.name });
+    if (v) write(DB.patch("tasks", t.id, { name: v }));
+  } else if (act === "additem") {
+    const items = t.items || [];
+    const v = await ask({ title: "항목 추가", label: `'${t.name}'에 추가할 내용 (원본은 안 바뀜)`, groups: items.map(grp),
+      group: store.get("lastGroup", groupsOf(items)[0] || DEFAULT_GROUPS[0]), ok: "추가" });
+    if (v) { store.set("lastGroup", v.group); delete S.collapsed[t.id]; store.set("collapsed", S.collapsed);
+      saveItems(t, [...items, { text: v.text, group: v.group, done: false }]); }
+  } else if (act === "edit") {
+    S.edit.has(t.id) ? S.edit.delete(t.id) : (S.edit.add(t.id), delete S.collapsed[t.id]); render();
+  } else if (act === "close") {
+    closeTask(t);
+  } else if (act === "iedit") {
+    const it = t.items[i];
+    const v = await ask({ title: "항목 수정", label: "내용 (이 카드만 바뀜)", value: it.text, groups: t.items.map(grp), group: grp(it) });
+    if (v) saveItems(t, t.items.map((x, k) => k === i ? { ...x, text: v.text, group: v.group } : x));
+  } else if (act === "idel") {
+    const before = t.items;
+    saveItems(t, before.filter((_, k) => k !== i));
+    toast("항목을 지웠어요", () => saveItems(t, before));
+  } else if (act === "iup" || act === "idown") {
+    const items = [...t.items], d = act === "iup" ? -1 : 1, g = grp(items[i]);
+    let j = i + d; while (j >= 0 && j < items.length && grp(items[j]) !== g) j += d;
+    if (j >= 0 && j < items.length) { [items[i], items[j]] = [items[j], items[i]]; saveItems(t, items); }
+  } else if (act === "hopen") {
+    S.histOpen.has(t.id) ? S.histOpen.delete(t.id) : S.histOpen.add(t.id); render();
+  } else if (act === "restore") {
+    write(DB.patch("tasks", t.id, { status: "active", finished: null }));
+    toast("진행중으로 돌려놨어요", () => write(DB.patch("tasks", t.id, { status: "done", finished: t.finished })));
+  } else if (act === "hdel") {
+    if (await confirmBox(`'${t.name}' 기록을 삭제할까요?`, "삭제", true)) {
+      const copy = { ...t }; delete copy.id;
+      write(DB.del("tasks", t.id)); toast("기록을 삭제했어요", () => write(DB.put("tasks", t.id, copy)));
+    }
+  }
+}
+
+function uniqueName(name) {
+  const used = new Set(S.tasks.filter(t => t.status !== "done").map(t => t.name));
+  if (!used.has(name)) return name;
+  let n = 2; while (used.has(`${name} ${n}`)) n++; return `${name} ${n}`;
+}
+
+async function addTask(tplId) {
+  const tpl = S.templates.find(t => t.id === tplId); if (!tpl) return;
+  const name = await ask({ title: "체크리스트 추가", label: `이름 (예: 1톤 ${tpl.name}) — 그대로 두려면 확인`, value: uniqueName(tpl.name), ok: "추가" });
+  if (!name) return;
+  const id = DB.newId();
+  S.view = "active";
+  write(DB.put("tasks", id, { name, template: tpl.name, status: "active", priority: null, created: Date.now(), finished: null,
+    items: (tpl.items || []).map(it => ({ text: it.text, group: grp(it), done: false })) }));
+  setTimeout(() => document.querySelector(`.card[data-id="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 300);
+}
+
+async function closeTask(t) {
+  const [d, n] = progress(t);
+  if (n && d === n) {
+    write(DB.patch("tasks", t.id, { status: "done", finished: Date.now() }));
+    toast("완료 탭으로 옮겼어요", () => write(DB.patch("tasks", t.id, { status: "active", finished: null })));
+    return;
+  }
+  if (n && !(await confirmBox(`'${t.name}'에 체크 안 한 항목이 ${n - d}개 있어요.\n완료 탭으로 가지 않고 완전히 삭제돼요. 지울까요?`, "삭제", true))) return;
+  const copy = { ...t }; delete copy.id;
+  write(DB.del("tasks", t.id));
+  toast("삭제했어요", () => write(DB.put("tasks", t.id, copy)));
+}
+
+function archiveAllDone() {
+  const list = S.tasks.filter(t => t.status !== "done" && (([d, n]) => n && d === n)(progress(t)));
+  if (!list.length) return toast("다 체크한 체크리스트가 없어요");
+  const now = Date.now();
+  write(DB.batch(list.map(t => ({ c: "tasks", id: t.id, data: { ...strip(t), status: "done", finished: now } }))));
+  toast(`${list.length}개를 완료 탭으로 옮겼어요`, () => write(DB.batch(list.map(t => ({ c: "tasks", id: t.id, data: { ...strip(t), status: "active", finished: null } })))));
+}
+
+async function clearHistory() {
+  const list = S.tasks.filter(t => t.status === "done");
+  if (!list.length) return;
+  if (!(await confirmBox(`완료 기록 ${list.length}개를 모두 삭제할까요?`, "모두 삭제", true))) return;
+  write(DB.batch(list.map(t => ({ c: "tasks", id: t.id, del: true }))));
+  toast("기록을 모두 지웠어요", () => write(DB.batch(list.map(t => ({ c: "tasks", id: t.id, data: strip(t) })))));
+}
+
+function foldAll(collapse) {
+  if (S.view === "done") { S.histOpen = collapse ? new Set() : new Set(S.tasks.filter(t => t.status === "done").map(t => t.id)); return render(); }
+  S.tasks.filter(t => t.status !== "done").forEach(t => collapse ? (S.collapsed[t.id] = true) : delete S.collapsed[t.id]);
+  store.set("collapsed", S.collapsed); render();
+}
+const strip = t => { const c = { ...t }; delete c.id; return c; };
+
+/* ---------------------------------------------------------------- 설정 (체크리스트 원본 · 내 정보 · 가져오기) */
+let setTab = "tpl", openTpl = null;
+
+function openSettings() {
+  modal(`<div class="set" id="setBox"></div>`, (el, close) => {
+    const box = $("#setBox", el);
+    const draw = () => {
+      const tpls = [...S.templates].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      box.innerHTML = `<div class="stabs"><button class="tab ${setTab === "tpl" ? "on" : ""}" data-tab="tpl">📋 체크리스트 원본</button>
+          <button class="tab ${setTab === "etc" ? "on" : ""}" data-tab="etc">⚙ 기타</button></div>` +
+        (setTab === "tpl" ? `<div class="note">여기서 만든 원본을 아래 [＋ 체크리스트 추가]로 꺼내 써요. 원본을 고쳐도 이미 추가한 카드는 그대로예요.</div>
+          ${tpls.map((t, k) => `<div class="tpl" data-t="${t.id}">
+            <div class="th"><button data-a="open">${openTpl === t.id ? "▾" : "▸"}</button><span class="n" data-a="open">${esc(t.name)} <small style="color:var(--muted)">(${(t.items || []).length}개)</small></span>
+              <button data-a="up" ${k ? "" : "disabled"}>▲</button><button data-a="down" ${k < tpls.length - 1 ? "" : "disabled"}>▼</button>
+              <button data-a="ren">✎</button><button data-a="del" style="color:var(--danger)">🗑</button></div>
+            ${openTpl === t.id ? (t.items || []).map((it, i) => `<div class="ti"><span class="g">${esc(grp(it))}</span><span class="t">${esc(it.text)}</span>
+                <button data-a="iup" data-i="${i}">▲</button><button data-a="idown" data-i="${i}">▼</button>
+                <button data-a="iedit" data-i="${i}">✎</button><button data-a="idel" data-i="${i}" style="color:var(--danger)">🗑</button></div>`).join("") +
+              `<div class="add"><input id="ag" list="agl" value="${esc(store.get("lastGroup", DEFAULT_GROUPS[0]))}"><datalist id="agl">${
+                [...new Set([...DEFAULT_GROUPS, ...(t.items || []).map(grp)])].map(g => `<option value="${esc(g)}">`).join("")}</datalist>
+                <input id="at" placeholder="내용 입력 후 Enter" autocomplete="off"><button class="btn pri1" data-a="iadd">추가</button></div>` : ""}
+          </div>`).join("")}
+          <button class="btn pri1" style="width:100%;margin-top:12px" data-a="new">＋ 새 체크리스트 원본</button>`
+        : `<div class="sec">내 정보</div>
+          <div class="note">이름: <b>${esc(S.user.name)}</b><br>현장 코드: <b id="codeV">●●●●●●</b> <button class="btn" style="padding:3px 8px;font-size:12px" data-a="showcode">보기</button><br>
+          PC와 폰에서 <b>같은 현장 코드</b>로 들어가면 같은 체크리스트가 실시간으로 보여요.</div>
+          <div class="sec">PC 프로그램 내용 가져오기</div>
+          <div class="note">PC 프로그램(DocChecklist)에서 쓰던 원본·진행중·완료 기록을 가져와요. <b>checklist_data.json</b> 파일을 고르세요.</div>
+          <input type="file" id="imp" accept=".json,application/json" style="margin-top:8px">
+          <div class="sec">이 기기에서 나가기</div>
+          <div class="note">현장 코드를 이 기기에서 지워요. 체크리스트 내용은 지워지지 않아요.</div>
+          <button class="btn dan" style="padding-left:0" data-a="logout">로그아웃</button>`) +
+        `<div class="row"><button class="btn" data-a="close">닫기</button></div>`;
+      const at = $("#at", box); if (at) at.focus();
+    };
+    S.redrawSettings = draw;
+    draw();
+    box.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "at") { e.preventDefault(); box.querySelector('[data-a="iadd"]').click(); } });
+    box.addEventListener("change", e => { if (e.target.id === "imp" && e.target.files[0]) importFile(e.target.files[0]); });
+    box.addEventListener("click", async e => {
+      const tb = e.target.closest("[data-tab]"); if (tb) { setTab = tb.dataset.tab; return draw(); }
+      const b = e.target.closest("[data-a]"); if (!b) return;
+      const a = b.dataset.a, tid = b.closest("[data-t]")?.dataset.t, tpl = S.templates.find(x => x.id === tid);
+      const tpls = [...S.templates].sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
+      const items = tpl ? [...(tpl.items || [])] : [], i = +b.dataset.i;
+      const saveT = it => { tpl.items = it; draw(); write(DB.patch("templates", tpl.id, { items: it })); };
+      if (a === "close") { S.redrawSettings = null; close(); }
+      else if (a === "open") { openTpl = openTpl === tid ? null : tid; draw(); }
+      else if (a === "new") {
+        const v = await ask({ title: "새 체크리스트 원본", label: "이름 (예: 장비계획서)", ok: "만들기" });
+        if (v) { const id = DB.newId(); openTpl = id; write(DB.put("templates", id, { name: v, items: [], order: Date.now() })); }
+      } else if (a === "ren") {
+        const v = await ask({ title: "원본 이름 바꾸기", value: tpl.name }); if (v) write(DB.patch("templates", tpl.id, { name: v }));
+      } else if (a === "del") {
+        if (await confirmBox(`'${tpl.name}' 원본과 항목 ${items.length}개를 삭제할까요?\n(이미 추가한 카드는 그대로예요)`, "삭제", true)) {
+          const copy = strip(tpl); write(DB.del("templates", tpl.id)); toast("원본을 삭제했어요", () => write(DB.put("templates", tpl.id, copy)));
+        }
+      } else if (a === "up" || a === "down") {
+        const k = tpls.findIndex(x => x.id === tid), j = k + (a === "up" ? -1 : 1);
+        if (j < 0 || j >= tpls.length) return;
+        const o1 = tpls[k].order ?? k, o2 = tpls[j].order ?? j;
+        write(DB.batch([{ c: "templates", id: tpls[k].id, data: { ...strip(tpls[k]), order: o2 === o1 ? o1 + (a === "up" ? -1 : 1) : o2 } },
+          { c: "templates", id: tpls[j].id, data: { ...strip(tpls[j]), order: o1 } }]));
+      } else if (a === "iadd") {
+        const text = $("#at", box).value.trim(), group = $("#ag", box).value.trim() || DEFAULT_GROUPS[0];
+        if (!text) return $("#at", box).focus();
+        store.set("lastGroup", group); saveT([...items, { text, group }]);
+      } else if (a === "iedit") {
+        const v = await ask({ title: "항목 수정", value: items[i].text, groups: items.map(grp), group: grp(items[i]) });
+        if (v) { items[i] = { text: v.text, group: v.group }; saveT(items); }
+      } else if (a === "idel") { items.splice(i, 1); saveT(items); }
+      else if (a === "iup" || a === "idown") {
+        const d = a === "iup" ? -1 : 1, g = grp(items[i]); let j = i + d;
+        while (j >= 0 && j < items.length && grp(items[j]) !== g) j += d;
+        if (j >= 0 && j < items.length) { [items[i], items[j]] = [items[j], items[i]]; saveT(items); }
+      } else if (a === "showcode") { $("#codeV", box).textContent = S.user.code; }
+      else if (a === "logout") {
+        if (await confirmBox("이 기기에서 로그아웃할까요?\n다시 들어오려면 현장 코드가 필요해요.", "로그아웃", true)) { store.del("user"); location.reload(); }
+      }
+    });
+  });
+}
+
+async function importFile(file) {
+  let d;
+  try { d = JSON.parse(await file.text()); } catch { return toast("파일을 읽을 수 없어요 (checklist_data.json 이 맞나요?)"); }
+  const cats = d.categories || [], tasks = d.tasks || [], hist = d.history || [];
+  if (!cats.length && !tasks.length && !hist.length) return toast("가져올 내용이 없어요");
+  if (!(await confirmBox(`가져올 내용\n· 원본 ${cats.length}개\n· 진행중 ${tasks.length}개\n· 완료 기록 ${hist.length}개\n\n지금 있는 내용에 더해서 추가돼요. 가져올까요?`, "가져오기"))) return;
+  const ops = [], base = Date.now();
+  cats.forEach((c, k) => ops.push({ c: "templates", id: DB.newId(), data: { name: c.name, order: base + k,
+    items: (c.items || []).map(it => ({ text: it.text, group: grp(it) })) } }));
+  const conv = (t, k, done) => ({ c: "tasks", id: DB.newId(), data: { name: t.name, template: t.template || "", priority: t.priority || null,
+    status: done ? "done" : "active", created: base + k, finished: done ? Math.round((t.finished || base / 1000) * 1000) : null,
+    items: (t.items || []).map(it => ({ text: it.text, group: grp(it), done: !!it.done })) } });
+  tasks.forEach((t, k) => ops.push(conv(t, k, false)));
+  hist.forEach((t, k) => ops.push(conv(t, k, true)));
+  await write(DB.batch(ops));
+  toast(`가져왔어요! (원본 ${cats.length} · 진행중 ${tasks.length} · 완료 ${hist.length})`);
+}
+
+/* ---------------------------------------------------------------- PC 문서 (폰에서 PC 파일 검색 · 인쇄 · 열기) */
+const FTYPES = [["all", "전체"], ["hwp", "한글"], ["word", "워드"], ["excel", "엑셀"], ["ppt", "PPT"], ["image", "사진"], ["pdf", "PDF"]];
+const FICON = { word: "📄", excel: "📊", ppt: "📙", pdf: "📕", image: "🖼", hwp: "📝" };
+const PC = { st: "idle", info: null, helloAt: 0, q: "", t: "all", items: null, msg: "", searching: false, busy: {} };
+
+// PC에 요청을 보내고 답을 기다림 → {state: done|error|timeout, msg, res}
+function sendCmd(data, { wait = 20000, onWork } = {}) {
+  return new Promise(resolve => {
+    const id = DB.cmd({ ...data, by: S.user.name, at: Date.now(), state: "new" });
+    let timer, unsub = () => {};
+    const finish = r => { clearTimeout(timer); try { unsub(); } catch {} resolve(r); };
+    const arm = ms => { clearTimeout(timer); timer = setTimeout(() => { DB.setCmd(id, { state: "cancel" }); finish({ state: "timeout" }); }, ms); };
+    arm(wait);
+    unsub = DB.watch(id, d => {
+      if (!d) return;
+      if (d.state === "working") { arm(90000); onWork?.(d.msg); }
+      else if (d.state === "done" || d.state === "error") finish(d);
+    }) || (() => {});
+  });
+}
+
+async function pcHello() {
+  PC.st = "checking"; pcDraw();
+  const r = await sendCmd({ type: "hello" }, { wait: 15000 });
+  PC.helloAt = Date.now();
+  if (r.state === "done") { PC.st = "ok"; PC.info = r.res || {}; } else PC.st = "none";
+  pcDraw();
+  return PC.st === "ok";
+}
+function pcEnter() { if (PC.st !== "checking" && (PC.st !== "ok" || Date.now() - PC.helloAt > 60000)) pcHello(); }
+
+async function pcSearch() {
+  const q = ($("#pq")?.value || "").trim(); if (!q) return $("#pq")?.focus();
+  PC.q = q; PC.searching = true; PC.msg = ""; pcDraw();
+  const r = await sendCmd({ type: "search", q, t: PC.t });
+  PC.searching = false;
+  if (r.state === "done") { PC.items = r.res?.items || []; PC.msg = r.msg || ""; PC.st = "ok"; PC.helloAt = Date.now(); }
+  else if (r.state === "timeout") { PC.items = null; PC.st = "none"; PC.msg = ""; }
+  else { PC.items = null; PC.msg = "⚠ " + (r.msg || "검색하지 못했어요"); }
+  pcDraw();
+}
+
+const shortDir = d => { const p = String(d || "").split(/[\\/]/).filter(Boolean); return p.length > 3 ? "…\\" + p.slice(-2).join("\\") : p.join("\\"); };
+const fmtDay = ms => { if (!ms) return ""; const d = new Date(ms), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`; };
+
+function pcDraw() {
+  const v = $("#pcView"); if (!v) return;
+  const keepQ = $("#pq")?.value ?? PC.q, focused = document.activeElement?.id === "pq";
+  const i = PC.info || {};
+  let st;
+  if (PC.st === "checking") st = `<div class="pcst"><span class="spin">⏳</span> PC 연결 확인 중…</div>`;
+  else if (PC.st === "ok") st = `<div class="pcst ok">🟢 PC 연결됨 · ${esc(i.pc || "PC")} · 문서 ${(i.files ?? 0).toLocaleString()}개${i.def ? ` · 기본 프린터: ${esc(i.def)}` : ""}${
+      i.allow === false ? `<br><span style="color:var(--danger)">⚠ PC 프로그램에서 '폰에서 검색·인쇄·열기 허용'이 꺼져 있어요</span>` : ""}</div>`;
+  else if (PC.st === "none") st = `<div class="pcst bad">🔴 PC가 응답하지 않아요.<br>PC가 켜져 있고, PC 체크리스트 프로그램(2.0 이상)이 실행 중이며 ☁ 연동됨 상태인지 확인해 주세요.<button data-a="hello">다시 확인</button></div>`;
+  else st = `<div class="pcst">PC 연결을 확인하려면 <button data-a="hello">확인</button></div>`;
+  let list = "";
+  if (PC.searching) list = `<div class="pinfo"><span class="spin">⏳</span> PC에서 찾는 중…</div>`;
+  else if (PC.items) {
+    list = `<div class="pinfo">${esc(PC.msg)}</div>` + (PC.items.length ? `<div class="files">${PC.items.map((f, k) => `
+      <div class="file"><span class="fi">${FICON[f.t] || "📄"}</span>
+        <div class="fm"><div class="fn">${esc(f.n)}</div><div class="fd">${esc(shortDir(f.d))} · ${fmtDay(f.m)}</div></div>
+        <div class="fb2"><button class="pr" data-a="print" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "print" ? '<span class="spin">⏳</span>' : "🖨 인쇄"}</button>
+          <button data-a="open" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "open" ? '<span class="spin">⏳</span>' : "🖥 열기"}</button></div></div>`).join("")}</div>`
+      : `<div class="msg" style="padding:30px 10px">찾는 파일이 없어요.<br>다른 낱말로 찾아보세요.</div>`);
+  } else if (PC.msg) list = `<div class="pinfo" style="color:var(--danger);white-space:pre-line">${esc(PC.msg)}</div>`;
+  else list = `<div class="msg" style="padding:30px 10px">PC 안의 문서를 파일 이름으로 찾아<br><b>PC 프린터로 인쇄</b>하거나 <b>PC 화면에 열</b> 수 있어요.</div>`;
+  v.innerHTML = st + `
+    <div class="srch"><input id="pq" placeholder="파일 이름 검색 (예: 장비계획서)" enterkeyhint="search" autocomplete="off" value="${esc(keepQ)}">
+      <button class="btn pri1" data-a="search">검색</button></div>
+    <div class="chips">${FTYPES.map(([k, n]) => `<button data-a="type" data-t="${k}" class="${PC.t === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    ${list}
+    <div class="pcnote">· PC 프로그램의 '검색할 폴더' 안에 있는 문서만 보여요.<br>
+      · 파일 <b>내용을 폰에서 직접 고치려면</b> <a href="https://remotedesktop.google.com/access" target="_blank" rel="noopener">크롬 원격 데스크톱</a>으로 PC 화면을 폰에서 조작하세요. (무료, PC에 한 번 설치)</div>`;
+  if (focused) { const q = $("#pq"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+
+async function pcPrint(f) {
+  const info = PC.info || {}, printers = info.printers || [];
+  const opt = await modal(`<h3>🖨 PC 프린터로 인쇄</h3>
+    <div class="pfn">${FICON[f.t] || "📄"} ${esc(f.n)}</div>
+    <label>매수</label>
+    <div class="cnt"><button data-d="-1">−</button><b id="pcn">1</b><button data-d="1">＋</button></div>
+    <label>프린터</label>
+    <select id="ppr">${printers.length ? printers.map(p => `<option value="${esc(p)}" ${p === info.def ? "selected" : ""}>${esc(p)}${p === info.def ? " (기본)" : ""}</option>`).join("")
+      : `<option value="">PC 기본 프린터</option>`}</select>
+    ${f.t === "image" ? `<div class="pinfo">사진은 PC의 그림판으로 인쇄해요.</div>` : ""}
+    <div class="row"><button class="btn" data-x>취소</button><button class="btn pri1" data-ok>인쇄</button></div>`,
+    (el, close) => {
+      let n = 1;
+      el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
+      $("[data-x]", el).onclick = () => close(null);
+      $("[data-ok]", el).onclick = () => close({ copies: n, printer: $("#ppr", el).value });
+    });
+  if (!opt) return;
+  PC.busy[f.p] = "print"; pcDraw();
+  toast("PC로 인쇄 요청을 보냈어요…");
+  const r = await sendCmd({ type: "print", path: f.p, copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer },
+    { onWork: m => toast(m || "PC에서 인쇄 준비 중…") });
+  delete PC.busy[f.p]; pcDraw();
+  if (r.state === "done") toast(r.msg || "🖨 인쇄 보냈어요");
+  else if (r.state === "timeout") { PC.st = "none"; pcDraw(); toast("PC가 응답하지 않아요"); }
+  else confirmBox("⚠ " + (r.msg || "인쇄하지 못했어요"), "확인");
+}
+
+async function pcOpen(f) {
+  if (!(await confirmBox(`PC 화면에서 이 파일을 열까요?\n\n${f.n}\n\n(PC 앞에 있는 사람이 보게 돼요)`, "PC에서 열기"))) return;
+  PC.busy[f.p] = "open"; pcDraw();
+  const r = await sendCmd({ type: "open", path: f.p });
+  delete PC.busy[f.p]; pcDraw();
+  if (r.state === "done") toast(r.msg || "PC에 열었어요");
+  else if (r.state === "timeout") { PC.st = "none"; pcDraw(); toast("PC가 응답하지 않아요"); }
+  else confirmBox("⚠ " + (r.msg || "열지 못했어요"), "확인");
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("#pcView [data-a]"); if (!b) return;
+  const a = b.dataset.a, f = PC.items?.[+b.dataset.k];
+  if (a === "hello") pcHello();
+  else if (a === "search") pcSearch();
+  else if (a === "type") { PC.t = b.dataset.t; pcDraw(); if ($("#pq").value.trim()) pcSearch(); }
+  else if (a === "print" && f) pcPrint(f);
+  else if (a === "open" && f) pcOpen(f);
+});
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "pq") { e.preventDefault(); e.target.blur(); pcSearch(); } });
+
+/* ---------------------------------------------------------------- 로그인 (현장 코드 + 이름) */
+function renderLogin() {
+  root.innerHTML = `<div class="login">
+    <h1>📋 문서 체크리스트</h1>
+    <p>PC와 폰에서 <b>같은 현장 코드</b>로 들어가면 같은 체크리스트가 실시간으로 연동돼요.<br>처음이면 새 코드를 정해서 입력하세요. (6글자 이상, 남이 짐작 못 하게)</p>
+    <label style="display:block;margin:20px 0 6px;font-size:13px;color:var(--muted)">현장 코드</label>
+    <input id="lc" type="password" autocomplete="off" placeholder="예: 인천현장2026!">
+    <label style="display:block;margin:14px 0 6px;font-size:13px;color:var(--muted)">이름</label>
+    <input id="ln" autocomplete="name" placeholder="예: 장경수">
+    <div class="err" id="le"></div>
+    <button class="btn pri1" id="lb">들어가기</button></div>`;
+  const go = async () => {
+    if (!$("#lc")) return;
+    const code = $("#lc").value.trim(), name = $("#ln").value.trim();
+    if (code.replace(/\s/g, "").length < 6) return ($("#le").textContent = "현장 코드는 6글자 이상으로 정해 주세요.");
+    if (!name) return ($("#le").textContent = "이름을 입력해 주세요.");
+    S.user = { code, name }; store.set("user", S.user); start();
+  };
+  $("#lb").onclick = go;
+  root.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+}
+
+/* ---------------------------------------------------------------- 시작 */
+async function start() {
+  if (!S.user) return render();
+  render();
+  try {
+    const ws = await hashCode(S.user.code);
+    DB = MOCK ? connectMock(ws) : await connectReal(ws);
+  } catch (e) {
+    $("#cards").innerHTML = `<div class="msg">연결하지 못했어요.<br>${esc(e?.code || e?.message || e)}<br><br>인터넷 연결을 확인하고 새로고침해 주세요.</div>`;
+    return;
+  }
+  const onErr = e => { $("#cards").innerHTML = `<div class="msg">불러오지 못했어요.<br>${esc(e?.code || e?.message)}</div>`; };
+  DB.sub("templates", list => { S.templates = list; S.loaded.templates = true; render(); S.redrawSettings?.(); }, onErr);
+  DB.sub("tasks", list => {
+    S.tasks = list; S.loaded.tasks = true;
+    const ids = new Set(list.map(t => t.id));          // 지워진 카드의 접힘 기록 정리
+    let ch = false; for (const k in S.collapsed) if (!ids.has(k)) { delete S.collapsed[k]; ch = true; }
+    if (ch) store.set("collapsed", S.collapsed);
+    render();
+  }, onErr);
+}
+start();
+
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>

@@ -682,7 +682,7 @@ def open_folder(path):
 # PC는 몇 초마다 rev 하나만 확인하고, 바뀌었을 때만 전체를 받아옴 (무료 사용량 절약)
 FB_API_KEY = "AIzaSyD2i1TmOXx8K8b_DOtjuT6rU0Fyux3gg-k"
 FB_PROJECT = "kyoungsoolist"
-WEB_URL = "https://kyoungsoolist.web.app"
+WEB_URL = "https://qheoakfqh.github.io/doc-checklist"
 FS_BASE = os.environ.get("DC_FS_BASE") or (
     f"https://firestore.googleapis.com/v1/projects/{FB_PROJECT}/databases/(default)/documents")
 AUTH_BASE = os.environ.get("DC_AUTH_BASE") or "https://identitytoolkit.googleapis.com"
@@ -4521,7 +4521,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.0"
+VERSION = "3.1"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
