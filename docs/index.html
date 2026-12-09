@@ -377,6 +377,7 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
 const cmds = {}, watchers = {}, mockBlobs = {};
 
 /* ---------------------------------------------------------------- 상태 */
+const WEBVER = "12.09b";   // 폰에 새 버전이 들어왔는지 ⚙ 기타 맨 아래에서 확인
 const PCONLY = /[?&]pc=1/.test(location.search);   // 현장 툴킷 안에서 'PC 문서'만 보여 줄 때
 const S = {
   user: store.get("user"),       // {code, name}
@@ -709,7 +710,8 @@ function openSettings() {
           <input type="file" id="imp" accept=".json,application/json" style="margin-top:8px">
           <div class="sec">이 기기에서 나가기</div>
           <div class="note">현장 코드를 이 기기에서 지워요. 체크리스트 내용은 지워지지 않아요.</div>
-          <button class="btn dan" style="padding-left:0" data-a="logout">로그아웃</button>`) +
+          <button class="btn dan" style="padding-left:0" data-a="logout">로그아웃</button>
+          <div class="note" style="margin-top:14px;opacity:.6">웹 버전 ${WEBVER}</div>`) +
         `<div class="row"><button class="btn" data-a="close">닫기</button></div>`;
       const at = $("#at", box); if (at) at.focus();
     };
