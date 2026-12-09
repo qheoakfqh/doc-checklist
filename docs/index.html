@@ -1263,23 +1263,30 @@ async function fetchBlobText(blob, parts) {
   return chunks.join("");
 }
 
+/* 뒤로가기 대비: 버튼을 누른 그 순간에 기록을 남겨야 폰 크롬이 무시하지 않아요 */
+function xlPush() { if (!(history.state && history.state.xl)) history.pushState({ xl: 1 }, ""); }
+function xlUnpush() { if (!$("#xl") && history.state && history.state.xl) history.back(); }
+const xlGone = () => !(history.state && history.state.xl);   // 불러오는 동안 뒤로가기를 눌렀는지
 async function xlOpen(f) {
+  xlPush();
   PC.busy[f.p] = "xl"; pcDraw();
   toast("PC에서 엑셀 내용을 가져오는 중…");
   try {
     const r = await sendCmd({ type: "xlread", path: f.p }, { onWork: m => toast(m || "PC에서 읽는 중…") });
     if (r.state !== "done") {
+      xlUnpush();
       if (r.state === "timeout") { PC.st = "none"; toast("PC가 응답하지 않아요"); }
       else confirmBox("⚠ " + (r.msg || "열지 못했어요"), "확인");
       return;
     }
     const data = JSON.parse(await fetchBlobText(r.res.blob, r.res.parts));
+    if (xlGone()) return;
     Object.assign(XL, { f, data, si: 0, edits: new Map(), mode: "xl" });
     try { XL.base = xlCompute(); } catch { XL.base = new Map(); }
     XL.calc = XL.base;
     document.querySelectorAll(".toast").forEach(t => t.remove());
     xlShow();
-  } catch (e) { confirmBox("⚠ 열지 못했어요: " + (e.message || e), "확인"); }
+  } catch (e) { xlUnpush(); confirmBox("⚠ 열지 못했어요: " + (e.message || e), "확인"); }
   finally { delete PC.busy[f.p]; pcDraw(); }
 }
 
@@ -1287,7 +1294,7 @@ function xlShow() {
   let el = $("#xl");
   if (!el) {
     el = document.createElement("div"); el.id = "xl"; document.body.appendChild(el);
-    history.pushState({ xl: 1 }, "");
+    xlPush();
     el.addEventListener("click", xlClick);
   }
   const sh = XL.data.sheets[XL.si], n = XL.edits.size;
@@ -1376,7 +1383,7 @@ async function xlClick(e) {
 
 async function xlClose(fromBack) {
   if (XL.edits.size && !(await confirmBox(`고친 칸 ${XL.edits.size}개가 사라져요.\n닫을까요?`, "닫기", true))) {
-    if (fromBack) history.pushState({ xl: 1 }, "");
+    if (fromBack) xlPush();
     return;
   }
   const el = $("#xl"); if (el) el.remove();
@@ -1454,20 +1461,23 @@ function curPage() {   // 문서 뷰어에서 지금 보고 있는 쪽
 /* ---- 워드·한글 자체 뷰어: 폰에서 글자 고치기 → PC 워드·한글로 인쇄 ---- */
 const progOf = f => (f.t === "hwp" ? "한글" : "워드");
 async function dvOpen(f) {
+  xlPush();
   PC.busy[f.p] = "xl"; pcDraw();
   toast(`PC ${progOf(f)}에서 내용을 가져오는 중…`);
   try {
     const r = await sendCmd({ type: "docread", path: f.p }, { wait: 20000, onWork: m => toast(m || "PC에서 읽는 중…") });
     if (r.state !== "done") {
+      xlUnpush();
       if (r.state === "timeout") { PC.st = "none"; toast("PC가 응답하지 않아요"); }
       else confirmBox("⚠ " + (r.msg || "열지 못했어요"), "확인");
       return;
     }
     const data = JSON.parse(await fetchBlobText(r.res.blob, r.res.parts));
+    if (xlGone()) return;
     Object.assign(XL, { f, data, si: 0, edits: new Map(), mode: "doc" });
     document.querySelectorAll(".toast").forEach(t => t.remove());
     dvShow();
-  } catch (e) { confirmBox("⚠ 열지 못했어요: " + (e.message || e), "확인"); }
+  } catch (e) { xlUnpush(); confirmBox("⚠ 열지 못했어요: " + (e.message || e), "확인"); }
   finally { delete PC.busy[f.p]; pcDraw(); }
 }
 function dvPara(p) {
@@ -1478,7 +1488,7 @@ function dvPara(p) {
 }
 function dvShow() {
   let el = $("#xl");
-  if (!el) { el = document.createElement("div"); el.id = "xl"; document.body.appendChild(el); history.pushState({ xl: 1 }, ""); el.addEventListener("click", xlClick); }
+  if (!el) { el = document.createElement("div"); el.id = "xl"; document.body.appendChild(el); xlPush(); el.addEventListener("click", xlClick); }
   const n = XL.edits.size;
   let h = "", lastPg = 0;
   const firstPg = b => b.type === "p" ? b.pg : b.type === "table" ? (b.rows.flat(2)[0] || {}).pg : b.type === "box" ? (b.paras[0] || {}).pg : 0;
