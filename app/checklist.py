@@ -1637,12 +1637,32 @@ class RemoteJobs:
             return
         if typ == "preview":                         # 고친 내용을 원래 프로그램에 반영해 PDF로 → 폰에서 원본 그대로 보기
             ext = os.path.splitext(path)[1].lower()
-            if ext not in XL_FMT and ext not in DOC_EXT:
-                return self.reply(i, "error", "엑셀·워드·한글 파일만 미리 볼 수 있어요.")
+            is_ppt, is_pdf = ext in (".pptx", ".ppt"), ext == ".pdf"
+            if ext not in XL_FMT and ext not in DOC_EXT and not is_ppt and not is_pdf:
+                return self.reply(i, "error", "엑셀·워드·한글·파워포인트·PDF 파일만 볼 수 있어요.")
+            if is_pdf:                               # PDF는 그대로 보내기
+                try:
+                    size = os.path.getsize(path)
+                except OSError as e:
+                    return self.reply(i, "error", f"파일을 읽지 못했어요 ({e})")
+                if size > FILE_MAX:
+                    return self.reply(i, "error", f"파일이 너무 커요 ({size / 1048576:.1f}MB). 10MB까지만 볼 수 있어요.")
+                self.log(who, "폰에서 보기", path)
+                self.reply(i, "working", "PC에서 파일을 보내는 중…")
+                blob = "v" + os.urandom(8).hex()
+
+                def sent_pdf(parts, err):
+                    if err:
+                        return self.reply(i, "error", f"파일을 보내지 못했어요 ({err})")
+                    self.reply(i, "done", "", {"blob": blob, "parts": parts, "size": size})
+                app.cloud.cmd.put(("upload", path, blob, sent_pdf))
+                return
             is_xl = ext in XL_FMT
-            prog = "엑셀" if is_xl else ("워드" if DOC_EXT[ext][0] == "word" else "한글")
+            prog = "엑셀" if is_xl else "파워포인트" if is_ppt else ("워드" if DOC_EXT[ext][0] == "word" else "한글")
+            if is_ppt:
+                self.log(who, "폰에서 보기", path)
             raw = [e for e in (d.get("edits") or []) if isinstance(e, dict)][:3000]
-            edits = [xl_edit_value(e) for e in raw] if is_xl else raw
+            edits = [xl_edit_value(e) for e in raw] if is_xl else [] if is_ppt else raw
             scope, sheet = ("all" if d.get("scope") == "all" else "sheet"), str(d.get("sheet") or "")
             self.reply(i, "working", f"PC {prog}에서 미리보기를 만드는 중… (20초쯤 걸려요)")
             blob = "v" + os.urandom(8).hex()
@@ -1659,7 +1679,9 @@ class RemoteJobs:
                         pass
                 try:
                     with PRINT_LOCK:                 # 엑셀·워드·한글을 한 번에 하나씩만
-                        if is_xl:
+                        if is_ppt:
+                            ok, err = ps_job(PPT_PS, {"src": path, "pdf": pdf}, timeout=180)
+                        elif is_xl:
                             ok, err = xl_job({"src": path, "dst": "", "fmt": XL_FMT[ext], "edits": edits,
                                               "print": False, "scope": scope, "sheet": sheet, "pdf": pdf})
                         else:
@@ -2656,6 +2678,21 @@ try {
 } catch { 'ERR ' + $_.Exception.Message }
 finally {
   if ($hwp) { try { [void]$hwp.Clear(1) } catch {}; try { $hwp.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($hwp) }
+}
+"""
+
+
+PPT_PS = r"""
+$pp = $null; $pr = $null
+try {
+  $pp = New-Object -ComObject PowerPoint.Application
+  $pr = $pp.Presentations.Open([string]$j.src, -1, 0, 0)
+  $pr.SaveAs([string]$j.pdf, 32)
+  'OK'
+} catch { 'ERR ' + $_.Exception.Message }
+finally {
+  if ($pr) { try { $pr.Close() } catch {} }
+  if ($pp) { try { if ($pp.Presentations.Count -eq 0) { $pp.Quit() } } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($pp) }
 }
 """
 
@@ -5679,7 +5716,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.8"
+VERSION = "3.9"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 

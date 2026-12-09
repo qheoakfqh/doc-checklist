@@ -398,7 +398,7 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
 const cmds = {}, watchers = {}, mockBlobs = {};
 
 /* ---------------------------------------------------------------- 상태 */
-const WEBVER = "12.09d";   // 폰에 새 버전이 들어왔는지 ⚙ 기타 맨 아래에서 확인
+const WEBVER = "12.09e";   // 폰에 새 버전이 들어왔는지 ⚙ 기타 맨 아래에서 확인
 const PCONLY = /[?&]pc=1/.test(location.search);   // 현장 툴킷 안에서 'PC 문서'만 보여 줄 때
 const S = {
   user: store.get("user"),       // {code, name}
@@ -905,6 +905,7 @@ function pcDraw() {
       <div class="file"><span class="fi">${FICON[f.t] || "📄"}</span>
         <div class="fm"><div class="fn">${esc(f.n)}</div><div class="fd">${esc(shortDir(f.d))} · ${fmtDay(f.m)}</div></div>
         <div class="fb2"><button class="pr" data-a="print" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "print" ? '<span class="spin">⏳</span>' : "🖨 인쇄"}</button>
+          ${["ppt", "pdf"].includes(f.t) ? `<button data-a="pv" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>👁 보기</button>` : ""}
           ${["excel", "word", "hwp"].includes(f.t) ? `<button data-a="xlopen" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "xl" ? '<span class="spin">⏳</span>' : "✏️ 열기"}</button>` : ""}
           <button data-a="more" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] && PC.busy[f.p] !== "print" ? '<span class="spin">⏳</span>' : "⋯ 더보기"}</button></div></div>`).join("")}</div>`
       : `<div class="msg" style="padding:30px 10px">찾는 파일이 없어요.<br>다른 낱말로 찾아보세요.</div>`);
@@ -975,6 +976,7 @@ document.addEventListener("click", e => {
   else if (a === "open" && f) pcOpen(f);
   else if (a === "more" && f) pcMore(f);
   else if (a === "xlopen" && f) (f.t === "excel" ? xlOpen(f) : dvOpen(f));
+  else if (a === "pv" && f) pvOpen({ f, prog: f.t === "ppt" ? "파워포인트" : "", onPrint: () => pcPrint(f) });
 });
 
 /* ---- 폰 ↔ PC 파일 주고받기 (폰에서 고쳐서 PC로 뽑기) ---- */
@@ -1668,24 +1670,26 @@ function pvClose(fromBack) {
   if (PV.doc) { try { PV.doc.destroy(); } catch {} PV.doc = null; }
   if (!fromBack) navDone(PV.nav); PV.nav = null;
 }
-async function pvOpen() {
+async function pvOpen(o) {
   if (PV.el) return;
-  const xlMode = XL.mode === "xl", prog = xlMode ? "엑셀" : XL.data.kind === "hwp" ? "한글" : "워드";
+  // o 없음 = 지금 고치는 파일(엑셀·워드·한글) · o 있음 = 목록에서 바로 보기 (파워포인트·PDF)
+  const xlMode = !o && XL.mode === "xl", f = o ? o.f : XL.f, edits = o ? [] : [...XL.edits.values()];
+  const prog = o ? o.prog : xlMode ? "엑셀" : XL.data.kind === "hwp" ? "한글" : "워드";
   PV.nav = navOpen(() => pvClose(true));
   const gen = ++PV.gen, el = PV.el = document.createElement("div"); el.id = "pv";
   const sh = xlMode ? XL.data.sheets[XL.si] : null;
-  el.innerHTML = `<div class="xh"><button data-p="close" aria-label="닫기">←</button><div class="xt">👁 ${esc(XL.f.n)}${sh && XL.data.sheets.length > 1 ? ` · ${esc(sh.name)}` : ""}</div><button class="pr" data-p="print">🖨 인쇄</button></div>
-    <div class="pb"><div class="pw">⏳ PC ${prog}에서 미리보기를 만드는 중…<br><small>${XL.edits.size ? `고친 ${xlMode ? "칸" : "곳"} ${XL.edits.size}개를 넣어서 ` : ""}인쇄될 모습 그대로 PDF로 만들어요 (20초쯤)<br>원본 파일은 바뀌지 않아요</small></div></div>`;
+  el.innerHTML = `<div class="xh"><button data-p="close" aria-label="닫기">←</button><div class="xt">👁 ${esc(f.n)}${sh && XL.data.sheets.length > 1 ? ` · ${esc(sh.name)}` : ""}</div><button class="pr" data-p="print">🖨 인쇄</button></div>
+    <div class="pb"><div class="pw">⏳ ${prog ? `PC ${prog}에서 화면을 만드는 중…` : "PC에서 파일을 가져오는 중…"}<br><small>${edits.length ? `고친 ${xlMode ? "칸" : "곳"} ${edits.length}개를 넣어서 ` : ""}${prog ? "인쇄될 모습 그대로 PDF로 만들어요 (20초쯤)" : ""}<br>원본 파일은 바뀌지 않아요</small></div></div>`;
   document.body.appendChild(el);
   el.addEventListener("click", e => {
     const b = e.target.closest("[data-p]"); if (!b) return;
     const a = b.dataset.p;
     if (a === "close") pvClose();
-    else if (a === "print") { pvClose(); xlMode ? xlPrint() : dvPrint(); }
+    else if (a === "print") { pvClose(); o ? o.onPrint() : xlMode ? xlPrint() : dvPrint(); }
     else if (a === "zin" || a === "zout") pvZoom(a === "zin" ? 1 : -1);
   });
   const lib = loadPdfJs().catch(e => e);
-  const r = await sendCmd({ type: "preview", path: XL.f.p, edits: [...XL.edits.values()], sheet: sh ? sh.name : "", scope: "sheet" },
+  const r = await sendCmd({ type: "preview", path: f.p, edits, sheet: sh ? sh.name : "", scope: "sheet" },
     { wait: 60000, onWork: () => {} });
   if (gen !== PV.gen) return;                  // 그사이 닫음
   const fail = m => { const pw = $("#pv .pw"); if (pw) pw.innerHTML = `⚠ ${esc(m)}<br><small>그래도 🖨 인쇄는 할 수 있어요</small>`; };
