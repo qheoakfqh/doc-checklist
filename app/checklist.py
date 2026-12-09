@@ -1496,6 +1496,29 @@ class RemoteJobs:
             f["res"] = res
         self.app.cloud.cmd.put(("cmdres", i, f))
 
+    def fetch_imgs(self, d):
+        """폰이 올린 바꿀 그림들 받기 → [{id, data}] (통신 스레드에 맡기고 기다림)"""
+        out = []
+        for x in [x for x in (d.get("imgs") or []) if isinstance(x, dict)][:IMG_MAX]:
+            try:
+                blob, parts = str(x.get("blob") or ""), int(x.get("parts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not blob or not 1 <= parts <= 25:
+                continue
+            ev, box = threading.Event(), {}
+
+            def got(data, err, box=box, ev=ev):
+                box["d"], box["e"] = data, err
+                ev.set()
+            self.app.cloud.cmd.put(("fetch", blob, parts, got))
+            if not ev.wait(120):
+                raise RuntimeError("그림을 받는 데 너무 오래 걸려요")
+            if box.get("e"):
+                raise RuntimeError(f"그림을 받지 못했어요 ({box['e']})")
+            out.append({"id": str(x.get("id")), "data": base64.b64decode(box["d"] or "")})
+        return out
+
     def log(self, who, what, path):
         try:
             with open(REMOTE_LOG, "a", encoding="utf-8") as fp:
@@ -1563,8 +1586,8 @@ class RemoteJobs:
         if typ == "docread":                         # 워드·한글 내용을 폰 뷰어로
             ext = os.path.splitext(path)[1].lower()
             if ext not in DOC_EXT:
-                return self.reply(i, "error", "워드(docx, doc)·한글(hwp, hwpx) 파일만 열 수 있어요.")
-            prog = "워드" if DOC_EXT[ext][0] == "word" else "한글"
+                return self.reply(i, "error", "워드·한글·파워포인트 파일만 열 수 있어요.")
+            prog = PROG_NAME[DOC_EXT[ext][0]]
             self.log(who, "폰 뷰어로 열기", path)
             self.reply(i, "working", f"PC {prog}에서 내용을 읽는 중… (20초쯤 걸려요)")
             blob = "w" + os.urandom(8).hex()
@@ -1589,8 +1612,8 @@ class RemoteJobs:
         if typ == "docprint":                        # 바꾼 글자만 워드·한글로 고쳐 저장 · 인쇄
             ext = os.path.splitext(path)[1].lower()
             if ext not in DOC_EXT:
-                return self.reply(i, "error", "워드·한글 파일만 고칠 수 있어요.")
-            prog = "워드" if DOC_EXT[ext][0] == "word" else "한글"
+                return self.reply(i, "error", "워드·한글·파워포인트 파일만 고칠 수 있어요.")
+            prog = PROG_NAME[DOC_EXT[ext][0]]
             try:
                 copies = max(1, min(20, int(d.get("copies") or 1)))
             except (TypeError, ValueError):
@@ -1612,11 +1635,12 @@ class RemoteJobs:
                 target = printer or default
                 swap = bool(want_print and printer and printer != default and printer in names)
                 try:
+                    imgs = self.fetch_imgs(d)
                     with PRINT_LOCK:
                         if swap and not set_default_printer(printer):
                             return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
                         try:
-                            ok, err = doc_apply(path, new_path, edits, want_print, copies, pages)
+                            ok, err = doc_apply(path, new_path, edits, want_print, copies, pages, imgs=imgs)
                         finally:
                             if swap:
                                 set_default_printer(default)
@@ -1658,11 +1682,9 @@ class RemoteJobs:
                 app.cloud.cmd.put(("upload", path, blob, sent_pdf))
                 return
             is_xl = ext in XL_FMT
-            prog = "엑셀" if is_xl else "파워포인트" if is_ppt else ("워드" if DOC_EXT[ext][0] == "word" else "한글")
-            if is_ppt:
-                self.log(who, "폰에서 보기", path)
+            prog = "엑셀" if is_xl else PROG_NAME[DOC_EXT[ext][0]]
             raw = [e for e in (d.get("edits") or []) if isinstance(e, dict)][:3000]
-            edits = [xl_edit_value(e) for e in raw] if is_xl else [] if is_ppt else raw
+            edits = [xl_edit_value(e) for e in raw] if is_xl else raw
             scope, sheet = ("all" if d.get("scope") == "all" else "sheet"), str(d.get("sheet") or "")
             self.reply(i, "working", f"PC {prog}에서 미리보기를 만드는 중… (20초쯤 걸려요)")
             blob = "v" + os.urandom(8).hex()
@@ -1677,15 +1699,16 @@ class RemoteJobs:
                         os.remove(pdf)
                     except OSError:
                         pass
+                xtmp = None
                 try:
-                    with PRINT_LOCK:                 # 엑셀·워드·한글을 한 번에 하나씩만
-                        if is_ppt:
-                            ok, err = ps_job(PPT_PS, {"src": path, "pdf": pdf}, timeout=180)
-                        elif is_xl:
-                            ok, err = xl_job({"src": path, "dst": "", "fmt": XL_FMT[ext], "edits": edits,
+                    imgs = self.fetch_imgs(d)
+                    with PRINT_LOCK:                 # 엑셀·워드·한글·파워포인트를 한 번에 하나씩만
+                        if is_xl:
+                            src, xtmp = xl_img_src(path, imgs)
+                            ok, err = xl_job({"src": src, "dst": "", "fmt": XL_FMT[ext], "edits": edits,
                                               "print": False, "scope": scope, "sheet": sheet, "pdf": pdf})
                         else:
-                            ok, err = doc_apply(path, "", edits, False, 1, None, pdf=pdf)
+                            ok, err = doc_apply(path, "", edits, False, 1, None, pdf=pdf, imgs=imgs)
                     if not ok or not os.path.exists(pdf):
                         drop()
                         return self.reply(i, "error", f"{prog}에서 미리보기를 만들지 못했어요.\n({err or 'PDF가 안 만들어졌어요'})")
@@ -1704,6 +1727,8 @@ class RemoteJobs:
                     drop()
                     log_error(traceback.format_exc())
                     self.reply(i, "error", f"미리보기 중 오류 ({type(e).__name__}: {e})")
+                finally:
+                    _rm(xtmp)
             threading.Thread(target=preview_job, daemon=True).start()
             return
         if typ == "xlread":                          # 엑셀 내용을 폰 뷰어로
@@ -1726,7 +1751,7 @@ class RemoteJobs:
                         if not ok:
                             return self.reply(i, "error", f"엑셀로 열지 못했어요 ({err})")
                         src = tmp
-                    data = xlsx_read(src)
+                    data = xlsx_read(src, with_imgs=ext != ".xls")
                     if not data["sheets"]:
                         return self.reply(i, "error", "보여 줄 시트가 없어요.")
                     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -1772,12 +1797,15 @@ class RemoteJobs:
                 names, default = list_printers()
                 target = printer or default
                 swap = bool(want_print and printer and printer != default and printer in names)
+                xtmp = None
                 try:
+                    imgs = self.fetch_imgs(d)
                     with PRINT_LOCK:
                         if swap and not set_default_printer(printer):
                             return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
                         try:
-                            ok, err = xl_job({"src": path, "dst": new_path, "fmt": XL_FMT[ext], "edits": edits,
+                            src, xtmp = xl_img_src(path, imgs)
+                            ok, err = xl_job({"src": src, "dst": new_path, "fmt": XL_FMT[ext], "edits": edits,
                                               "print": want_print, "copies": copies, "scope": scope, "sheet": sheet,
                                               "segs": segs or []})
                         finally:
@@ -1796,6 +1824,8 @@ class RemoteJobs:
                 except Exception as e:
                     log_error(traceback.format_exc())
                     self.reply(i, "error", f"엑셀 작업 중 오류 ({type(e).__name__}: {e})")
+                finally:
+                    _rm(xtmp)
             threading.Thread(target=xl_print_job, daemon=True).start()
             return
         if typ == "fetchfile":                       # 폰으로 보내기
@@ -2137,6 +2167,35 @@ def _xl_theme_colors(root):
     return [vals.get(n, "000000") for n in order]
 
 
+def _rgb_hls(r, g, b):
+    mx, mn = max(r, g, b), min(r, g, b)
+    l = (mx + mn) / 2
+    if mx == mn:
+        return 0.0, l, 0.0
+    d = mx - mn
+    s_ = d / (mx + mn) if l <= 0.5 else d / (2 - mx - mn)
+    h = ((g - b) / d) % 6 if mx == r else (b - r) / d + 2 if mx == g else (r - g) / d + 4
+    return h / 6, l, s_
+
+
+def _hls_rgb(h, l, s_):
+    if s_ == 0:
+        return l, l, l
+    m2 = l * (1 + s_) if l <= 0.5 else l + s_ - l * s_
+    m1 = 2 * l - m2
+
+    def v(hue):
+        hue %= 1
+        if hue < 1 / 6:
+            return m1 + (m2 - m1) * hue * 6
+        if hue < 0.5:
+            return m2
+        if hue < 2 / 3:
+            return m1 + (m2 - m1) * (2 / 3 - hue) * 6
+        return m1
+    return v(h + 1 / 3), v(h), v(h - 1 / 3)
+
+
 def _xl_color(el, theme):
     """<color rgb|theme|indexed tint> → '#rrggbb' (모르면 None)"""
     if el is None:
@@ -2168,10 +2227,9 @@ def _xl_color(el, theme):
     except ValueError:
         tint = 0
     if tint:
-        import colorsys
-        h, l, s_ = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+        h, l, s_ = _rgb_hls(r / 255, g / 255, b / 255)
         l = l * (1 + tint) if tint < 0 else l * (1 - tint) + tint
-        r, g, b = (round(x * 255) for x in colorsys.hls_to_rgb(h, min(1, max(0, l)), s_))
+        r, g, b = (round(x * 255) for x in _hls_rgb(h, min(1, max(0, l)), s_))
     return "#%02x%02x%02x" % (r, g, b)
 
 
@@ -2259,7 +2317,17 @@ def _xl_styles(st, theme):
     return out, base_fs
 
 
-def xlsx_read(path):
+def xl_img_src(path, imgs):
+    """엑셀 그림 바꾸기: 그림을 바꾼 사본 경로와 지울 임시 파일 (그림 없으면 원본 그대로)"""
+    ext = os.path.splitext(path)[1].lower()
+    if not imgs or ext not in IMG_EXT:
+        return path, None
+    tmp = os.path.join(work_dir(), f"img_{int(time.time() * 1000)}{ext}")
+    img_apply(path, imgs, tmp)
+    return tmp, tmp
+
+
+def xlsx_read(path, with_imgs=False):
     """xlsx 파일 → 폰 뷰어에 보낼 내용 {sheets: [{name, rows, merges, colw, more}]}"""
     import zipfile
     import xml.etree.ElementTree as ET
@@ -2442,6 +2510,27 @@ def xlsx_read(path):
                        "grid": not any(sv.get("showGridLines") in ("0", "false")
                                        for sv in root.iter(XL_NS + "sheetView")),
                        "more": len(sd) > XL_MAX_ROWS if sd is not None else False})
+    if with_imgs:                              # 그림: 그 시트의 놓인 칸에 작게 보여 주기
+        try:
+            by_sheet = {}
+            for it in ooxml_images(path):
+                by_sheet.setdefault(it.get("sheet"), []).append(it)
+            for sd_ in sheets:
+                if sd_["name"] not in by_sheet:
+                    continue
+                lst = [it for it in by_sheet[sd_["name"]]
+                       if 1 <= it.get("r", 1) <= XL_MAX_ROWS and 1 <= it.get("c", 1) <= XL_MAX_COLS]
+                sd_["imgs"] = lst
+                need_r = max([len(sd_["rows"])] + [it.get("r", 1) for it in lst])
+                need_c = max([len(sd_["colw"])] + [it.get("c", 1) for it in lst])
+                for row in sd_["rows"]:                 # 그림이 표 밖에 있으면 그 칸까지 넓히기
+                    row.extend([None] * (need_c - len(row)))
+                while len(sd_["rows"]) < need_r:
+                    sd_["rows"].append([None] * need_c)
+                sd_["colw"].extend([64] * (need_c - len(sd_["colw"])))
+                sd_["rowh"].extend([15.0] * (need_r - len(sd_["rowh"])))
+        except Exception:
+            log_error(traceback.format_exc())
     return {"sheets": sheets, "styles": style_list, "fs": base_fs}
 
 
@@ -2542,7 +2631,24 @@ def xl_edit_value(e):
 
 
 # ================================================================ 워드 · 한글: 폰 자체 뷰어로 글자 고치기 → 원래 프로그램으로 저장·인쇄
-DOC_EXT = {".docx": ("word", 16), ".doc": ("word", 0), ".hwp": ("hwp", "HWP"), ".hwpx": ("hwp", "HWPX")}
+DOC_EXT = {".docx": ("word", 16), ".doc": ("word", 0), ".hwp": ("hwp", "HWP"), ".hwpx": ("hwp", "HWPX"),
+           ".pptx": ("ppt", 24), ".ppt": ("ppt", 1)}
+PROG_NAME = {"word": "워드", "hwp": "한글", "ppt": "파워포인트"}
+
+
+def work_dir():
+    d = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _rm(*paths):
+    for x in paths:
+        if x:
+            try:
+                os.remove(x)
+            except OSError:
+                pass
 DOC_MAX_PARAS = 2000
 HWP_MODULE_URL = ("https://github.com/hancom-io/devcenter-archive/raw/main/hwp-automation/"
                   "%EB%B3%B4%EC%95%88%EB%AA%A8%EB%93%88(Automation).zip")
@@ -2625,7 +2731,8 @@ try {
   [void]$hwp.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule')
   try { $hwp.XHwpWindows.Item(0).Visible = $false } catch {}
   if (-not $hwp.Open([string]$j.src, '', 'forceopen:true;versionwarning:false;suspendpassword:true')) { throw '한글에서 파일을 열지 못했어요' }
-  if ($j.mode -eq 'read') {
+  if ($j.mode -eq 'convert') { if (-not $hwp.SaveAs([string]$j.dst, [string]$j.fmt, '')) { throw '변환하지 못했어요' } }
+  elseif ($j.mode -eq 'read') {
     [void]$hwp.InitScan(7, 0x77, 0, 0, -1, -1)
     $order = New-Object System.Collections.ArrayList; $map = @{}; $pgs = @{}; $n = 0
     while ($true) {
@@ -2647,6 +2754,7 @@ try {
     $out = New-Object System.Collections.ArrayList
     foreach ($k in $order) { $a = $k.Split(','); $o = @{ l = [int]$a[0]; p = [int]$a[1]; t = $map[$k] }; if ($pgs.ContainsKey($k)) { $o.pg = $pgs[$k] }; [void]$out.Add($o) }
     ConvertTo-Json -InputObject @($out) -Compress -Depth 4 | Set-Content -LiteralPath ([string]$j.out) -Encoding UTF8
+    if ($j.hwpx) { try { [void]$hwp.SaveAs([string]$j.hwpx, 'HWPX', '') } catch {} }
   } else {
     foreach ($e in $j.edits) {
       [void]$hwp.SetPos([int]$e.l, [int]$e.p, 0)
@@ -2684,10 +2792,37 @@ finally {
 
 PPT_PS = r"""
 $pp = $null; $pr = $null
+function FindShape($shapes, $id) {
+  foreach ($x in $shapes) {
+    if ($x.Id -eq $id) { return $x }
+    if ($x.Type -eq 6) { $g = FindShape $x.GroupItems $id; if ($g) { return $g } }
+  }
+  return $null
+}
 try {
   $pp = New-Object -ComObject PowerPoint.Application
   $pr = $pp.Presentations.Open([string]$j.src, -1, 0, 0)
-  $pr.SaveAs([string]$j.pdf, 32)
+  if ($j.mode -eq 'convert') { $pr.SaveAs([string]$j.dst, [int]$j.fmt) }
+  else {
+    foreach ($e in $j.edits) {
+      try {
+        $sh = FindShape $pr.Slides.Item([int]$e.s).Shapes ([int]$e.sh)
+        if (-not $sh) { continue }
+        if ($e.r) { $tf = $sh.Table.Cell([int]$e.r, [int]$e.c).Shape.TextFrame } else { $tf = $sh.TextFrame }
+        $pa = $tf.TextRange.Paragraphs([int]$e.p)
+        $n = [int]$pa.Length
+        if (([string]$pa.Text).EndsWith("`r")) { $n-- }
+        if ($n -gt 0) { $pa.Characters(1, $n).Text = [string]$e.v } else { [void]$pa.InsertBefore([string]$e.v) }
+      } catch {}
+    }
+    if ($j.dst) { $pr.SaveAs([string]$j.dst, [int]$j.fmt) }
+    if ($j.pdf) { $pr.SaveCopyAs([string]$j.pdf, 32) }
+    if ($j.print) {
+      if ($j.segs) { foreach ($sg in $j.segs) { $pr.PrintOut([int]$sg[0], [int]$sg[1], '', [int]$j.copies) } }
+      else { $pr.PrintOut(1, $pr.Slides.Count, '', [int]$j.copies) }
+      Start-Sleep -Seconds 2
+    }
+  }
   'OK'
 } catch { 'ERR ' + $_.Exception.Message }
 finally {
@@ -2695,6 +2830,444 @@ finally {
   if ($pp) { try { if ($pp.Presentations.Count -eq 0) { $pp.Quit() } } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($pp) }
 }
 """
+
+# ================================================================ 그림: 폰에서 보기 · 바꾸기 (엑셀·워드·파워포인트·한글)
+IMG_EXT = (".xlsx", ".xlsm", ".docx", ".pptx", ".hwp", ".hwpx")
+IMG_MAX, IMG_THUMB = 80, 360
+IMG_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+NS_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+NS_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+NS_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _lname(tag):
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _zjoin(base_dir, target):
+    """zip 안 경로 합치기 (../ 처리)"""
+    if target.startswith("/"):
+        parts = []
+        target = target[1:]
+    else:
+        parts = [x for x in base_dir.split("/") if x]
+    for seg in target.split("/"):
+        if seg == "..":
+            if parts:
+                parts.pop()
+        elif seg and seg != ".":
+            parts.append(seg)
+    return "/".join(parts)
+
+
+def _rels_name(part):
+    d, _, n = part.rpartition("/")
+    return f"{d}/_rels/{n}.rels" if d else f"_rels/{n}.rels"
+
+
+def _rels(files, part):
+    """part의 관계 → {Id: (zip 안 경로, Target 그대로, Type)}"""
+    import xml.etree.ElementTree as ET
+    raw = files.get(_rels_name(part))
+    out = {}
+    if not raw:
+        return out
+    base = part.rpartition("/")[0]
+    for r in ET.fromstring(raw):
+        if r.get("TargetMode") == "External":
+            continue
+        t = r.get("Target") or ""
+        out[r.get("Id")] = (_zjoin(base, t), t, r.get("Type") or "")
+    return out
+
+
+IMG_BLIP_RE = None
+
+
+def _blip_re():
+    import re
+    global IMG_BLIP_RE
+    if IMG_BLIP_RE is None:
+        IMG_BLIP_RE = re.compile(r'<(?:[\w.-]+:)?blip\b[^>]*?\b[\w.-]+:embed="([^"]*)"')
+    return IMG_BLIP_RE
+
+
+def _thumb(data):
+    """그림 바이트 → (작은 JPEG data URL, 가로, 세로) / 못 열면 (None, 0, 0)"""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        w, h = im.size
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.split()[-1])
+            im = bg
+        else:
+            im = im.convert("RGB")
+        im.thumbnail((IMG_THUMB, IMG_THUMB))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=70)
+        return "data:image/jpeg;base64," + base64.b64encode(b.getvalue()).decode("ascii"), w, h
+    except Exception:
+        return None, 0, 0
+
+
+def _img_parts(files, ext):
+    """그림을 찾을 XML 파일들 (순서대로) → [(part, 위치 정보)]"""
+    import xml.etree.ElementTree as ET
+    if ext == ".docx":
+        return [("word/document.xml", {})] if "word/document.xml" in files else []
+    if ext == ".pptx":
+        pres = files.get("ppt/presentation.xml")
+        if not pres:
+            return []
+        rels = _rels(files, "ppt/presentation.xml")
+        out = []
+        lst = ET.fromstring(pres).find(NS_P + "sldIdLst")
+        for k, sid in enumerate(lst if lst is not None else [], 1):
+            t = rels.get(sid.get(NS_R + "id"))
+            if t and t[0] in files:
+                out.append((t[0], {"pg": k}))
+        return out
+    if ext in (".xlsx", ".xlsm"):
+        wb = files.get("xl/workbook.xml")
+        if not wb:
+            return []
+        rels = _rels(files, "xl/workbook.xml")
+        out = []
+        sheets = ET.fromstring(wb).find(XL_NS + "sheets")
+        for sh in (sheets if sheets is not None else []):
+            t = rels.get(sh.get(XL_RNS + "id"))
+            if not t:
+                continue
+            for rid, (dp, _, typ) in _rels(files, t[0]).items():
+                if typ.endswith("/drawing") and dp in files:
+                    out.append((dp, {"sheet": sh.get("name")}))
+        return out
+    if ext == ".hwpx":
+        import re
+        secs = [n for n in files if re.match(r"Contents/section\d+\.xml$", n)]
+        return [(n, {}) for n in sorted(secs, key=lambda n: int(re.findall(r"\d+", n)[0]))]
+    return []
+
+
+def ooxml_images(path, files=None):
+    """xlsx·docx·pptx 안 그림 목록 [{id, part, k, th, w, h, ar, pg?, sheet?, r?, c?}]"""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    ext = os.path.splitext(path)[1].lower()
+    if files is None:
+        with zipfile.ZipFile(path) as z:
+            files = {n: z.read(n) for n in z.namelist()}
+    out = []
+    for part, info in _img_parts(files, ext):
+        root = ET.fromstring(files[part])
+        parent = {c: p for p in root.iter() for c in p}
+        rels = _rels(files, part)
+        k = -1
+        for el in root.iter():
+            if _lname(el.tag) != "blip":
+                continue
+            rid = next((v for a, v in el.attrib.items() if a.endswith("}embed")), None)
+            if rid is None:
+                continue
+            k += 1
+            if len(out) >= IMG_MAX:
+                break
+            it = {"id": f"{part}#{k}", **info}
+            cx = cy = 0
+            a = parent.get(el)
+            while a is not None:
+                n = _lname(a.tag)
+                if n in ("inline", "anchor"):
+                    e = next((c for c in a if _lname(c.tag) == "extent"), None)
+                    if e is not None:
+                        cx, cy = int(e.get("cx") or 0), int(e.get("cy") or 0)
+                        break
+                if n in ("twoCellAnchor", "oneCellAnchor"):
+                    e = next((c for c in a if _lname(c.tag) == "ext" and c.get("cx")), None)
+                    if e is not None and not cx:
+                        cx, cy = int(e.get("cx") or 0), int(e.get("cy") or 0)
+                    f = next((c for c in a if _lname(c.tag) == "from"), None)
+                    if f is not None:
+                        for c in f:
+                            if _lname(c.tag) == "col":
+                                it["c"] = int(c.text or 0) + 1
+                            elif _lname(c.tag) == "row":
+                                it["r"] = int(c.text or 0) + 1
+                sp = next((c for c in a if _lname(c.tag) == "spPr"), None)
+                if sp is not None and not cx:
+                    for x in sp.iter():
+                        if _lname(x.tag) == "ext" and x.get("cx"):
+                            cx, cy = int(x.get("cx") or 0), int(x.get("cy") or 0)
+                            break
+                if cx and ("r" in it or ext != ".xlsx" and ext != ".xlsm"):
+                    break
+                a = parent.get(a)
+            t = rels.get(rid)
+            data = files.get(t[0]) if t else None
+            th, w, h = _thumb(data) if data else (None, 0, 0)
+            it.update({"th": th, "w": w, "h": h})
+            if cx and cy:
+                it["ar"] = round(cx / cy, 4)
+            elif w and h:
+                it["ar"] = round(w / h, 4)
+            out.append(it)
+    return out
+
+
+def hwpx_images(path):
+    """hwpx 안 그림 목록 [{id, th, w, h, ar}]"""
+    import re
+    import zipfile
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(path) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    man = files.get("Contents/content.hpf", b"").decode("utf-8", "replace")
+    items = {m.group(1): m.group(2) for m in re.finditer(r'<(?:\w+:)?item\b[^>]*?\bid="([^"]*)"[^>]*?\bhref="([^"]*)"', man)}
+    items.update({m.group(2): m.group(1) for m in re.finditer(r'<(?:\w+:)?item\b[^>]*?\bhref="([^"]*)"[^>]*?\bid="([^"]*)"', man)})
+    out = []
+    for part, _ in _img_parts(files, ".hwpx"):
+        root = ET.fromstring(files[part])
+        parent = {c: p for p in root.iter() for c in p}
+        k = -1
+        for el in root.iter():
+            if _lname(el.tag) != "img" or el.get("binaryItemIDRef") is None:
+                continue
+            k += 1
+            if len(out) >= IMG_MAX:
+                break
+            ref = el.get("binaryItemIDRef")
+            href = items.get(ref, "")
+            data = files.get(_zjoin("", href)) or files.get(_zjoin("Contents", href)) if href else None
+            th, w, h = _thumb(data) if data else (None, 0, 0)
+            it = {"id": f"{part}#{k}", "th": th, "w": w, "h": h}
+            a, cw, ch = parent.get(el), 0, 0
+            while a is not None and not cw:
+                for c in a:
+                    if _lname(c.tag) in ("sz", "curSz") and c.get("width"):
+                        cw, ch = int(c.get("width") or 0), int(c.get("height") or 0)
+                        break
+                a = parent.get(a)
+            if cw and ch:
+                it["ar"] = round(cw / ch, 4)
+            elif w and h:
+                it["ar"] = round(w / h, 4)
+            out.append(it)
+    return out
+
+
+def _zip_write(dst, src_path, files, added):
+    """원래 zip의 순서·압축 방식은 그대로 두고 내용만 바꿔 저장 (mimetype 같은 맨 앞 파일 보호)"""
+    import zipfile
+    with zipfile.ZipFile(src_path) as zin, zipfile.ZipFile(dst, "w") as zout:
+        for info in zin.infolist():
+            zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            zi.compress_type = info.compress_type
+            zi.external_attr = info.external_attr
+            zout.writestr(zi, files[info.filename])
+        for n in added:
+            zout.writestr(n, files[n], compress_type=zipfile.ZIP_DEFLATED)
+
+
+def img_apply(src, imgs, dst):
+    """그림 바꾸기: src(zip 문서) 안 그림을 imgs [{id, data}]로 바꿔 dst에 저장"""
+    import re
+    import zipfile
+    ext = os.path.splitext(src)[1].lower()
+    with zipfile.ZipFile(src) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    added, by_part, n_new = [], {}, 0
+    for it in imgs:
+        part, _, k = str(it["id"]).rpartition("#")
+        if part in files and k.isdigit():
+            by_part.setdefault(part, []).append((int(k), it["data"]))
+    tag = os.urandom(3).hex()
+    if ext == ".hwpx":
+        man_n = "Contents/content.hpf"
+        man = files[man_n].decode("utf-8")
+        pm = re.search(r"<(\w+:)?item\b", man)
+        pre = pm.group(1) or "" if pm else "opf:"
+        rx = re.compile(r'<(?:\w+:)?img\b[^>]*?\bbinaryItemIDRef="([^"]*)"')
+        for part, lst in by_part.items():
+            xml = files[part].decode("utf-8")
+            ms = list(rx.finditer(xml))
+            edits = []
+            for k, data in lst:
+                if k >= len(ms):
+                    continue
+                m = ms[k]
+                n_new += 1
+                iid = f"dcimg{tag}{n_new}"
+                name = f"BinData/{iid}.jpg"
+                files[name] = data
+                added.append(name)
+                man = man.replace(f"</{pre}manifest>",
+                                  f'<{pre}item id="{iid}" href="{name}" media-type="image/jpg" isEmbeded="1"/></{pre}manifest>', 1)
+                edits.append((m.start(1), m.end(1), iid))
+                try:
+                    from PIL import Image
+                    pw, ph = Image.open(io.BytesIO(data)).size
+                except Exception:
+                    pw = ph = 0
+                ps = max((mm.start() for mm in re.finditer(r"<(?:\w+:)?pic\b", xml[:m.start()])), default=-1)
+                pe = xml.find("pic>", m.end())
+                if pw and ps >= 0 and pe > 0:
+                    seg = xml[ps:pe]
+                    for mm in re.finditer(r"<((?:\w+:)?)imgClip\b[^>]*/>", seg):
+                        edits.append((ps + mm.start(), ps + mm.end(),
+                                      f'<{mm.group(1)}imgClip left="0" right="{pw * 75}" top="0" bottom="{ph * 75}"/>'))
+                    for mm in re.finditer(r"<((?:\w+:)?)imgDim\b[^>]*/>", seg):
+                        edits.append((ps + mm.start(), ps + mm.end(),
+                                      f'<{mm.group(1)}imgDim dimwidth="{pw * 75}" dimheight="{ph * 75}"/>'))
+            for a, b, rep in sorted(edits, reverse=True):
+                xml = xml[:a] + rep + xml[b:]
+            files[part] = xml.encode("utf-8")
+        files[man_n] = man.encode("utf-8")
+    else:
+        ct = files["[Content_Types].xml"].decode("utf-8")
+        if not re.search(r'Extension="jpeg"', ct, re.I):
+            ct = ct.replace("</Types>", '<Default Extension="jpeg" ContentType="image/jpeg"/></Types>', 1)
+        files["[Content_Types].xml"] = ct.encode("utf-8")
+        for part, lst in by_part.items():
+            xml = files[part].decode("utf-8")
+            relp = _rels_name(part)
+            rels_xml = files.get(relp, b"").decode("utf-8")
+            if not rels_xml:
+                continue
+            old = {m.group(1): m.group(2) for m in re.finditer(r'<Relationship\b[^>]*?\bId="([^"]*)"[^>]*?\bTarget="([^"]*)"', rels_xml)}
+            old.update({m.group(2): m.group(1) for m in re.finditer(r'<Relationship\b[^>]*?\bTarget="([^"]*)"[^>]*?\bId="([^"]*)"', rels_xml)})
+            ms = list(_blip_re().finditer(xml))
+            edits = []
+            base = part.rpartition("/")[0]
+            for k, data in lst:
+                if k >= len(ms):
+                    continue
+                m = ms[k]
+                tgt = old.get(m.group(1), "")
+                n_new += 1
+                fname = f"dcimg{tag}{n_new}.jpeg"
+                raw_t = (tgt.rpartition("/")[0] + "/" + fname) if "/" in tgt else ("media/" + fname)
+                zp = _zjoin(base, raw_t)
+                files[zp] = data
+                added.append(zp)
+                rid = f"rIdDc{tag}{n_new}"
+                rels_xml = rels_xml.replace("</Relationships>",
+                                            f'<Relationship Id="{rid}" Type="{IMG_REL}" Target="{raw_t}"/></Relationships>', 1)
+                edits.append((m.start(1), m.end(1), rid))
+                fe = re.search(r"</(?:[\w.-]+:)?blipFill>", xml[m.end():])
+                if fe:
+                    seg_a, seg_b = m.end(), m.end() + fe.start()
+                    for mm in re.finditer(r"<(?:[\w.-]+:)?srcRect\b[^>]*/>", xml[seg_a:seg_b]):
+                        edits.append((seg_a + mm.start(), seg_a + mm.end(), ""))
+            for a, b, rep in sorted(edits, reverse=True):
+                xml = xml[:a] + rep + xml[b:]
+            files[part] = xml.encode("utf-8")
+            files[relp] = rels_xml.encode("utf-8")
+    _zip_write(dst, src, files, added)
+    return n_new
+
+
+def pptx_read(path):
+    """pptx → 폰 뷰어용 {kind:"ppt", blocks} (슬라이드마다 글상자·표·그림 순서대로)"""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(path) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    imgs = {it["id"]: it for it in ooxml_images(path, files)}
+    blocks, n_para = [], 0
+
+    def para_text(ap):
+        out, ro = [], False
+        for c in ap:
+            n = _lname(c.tag)
+            if n == "r":
+                t = c.find(NS_A + "t")
+                out.append(t.text or "" if t is not None else "")
+            elif n == "br":
+                out.append("\n")
+            elif n == "fld":
+                t = c.find(NS_A + "t")
+                out.append(t.text or "" if t is not None else "")
+                ro = True
+        return "".join(out), ro
+
+    for si, (part, _) in enumerate(_img_parts(files, ".pptx"), 1):
+        root = ET.fromstring(files[part])
+        blip_k = {}
+        k = -1
+        for el in root.iter():
+            if _lname(el.tag) == "blip" and any(a.endswith("}embed") for a in el.attrib):
+                k += 1
+                blip_k[el] = k
+        tree = root.find(f"{NS_P}cSld/{NS_P}spTree")
+        if tree is None:
+            continue
+        blocks.append({"type": "slide", "pg": si})
+
+        def walk(node):
+            nonlocal n_para
+            for el in node:
+                n = _lname(el.tag)
+                if n == "grpSp":
+                    walk(el)
+                    continue
+                cnv = next((x for x in el.iter() if _lname(x.tag) == "cNvPr"), None)
+                shid = cnv.get("id") if cnv is not None else None
+                for b in el.iter():
+                    if b in blip_k and n in ("pic", "sp"):
+                        iid = f"{part}#{blip_k[b]}"
+                        if iid in imgs:
+                            blocks.append({"type": "img", "pg": si, **imgs[iid]})
+                        break
+                if shid is None:
+                    continue
+                if n == "sp":
+                    tx = el.find(NS_P + "txBody")
+                    if tx is None:
+                        continue
+                    ph = el.find(f"{NS_P}nvSpPr/{NS_P}nvPr/{NS_P}ph")
+                    title = ph is not None and ph.get("type") in ("title", "ctrTitle")
+                    paras = []
+                    for pk, ap in enumerate(tx.findall(NS_A + "p"), 1):
+                        t, ro = para_text(ap)
+                        pr = {"id": f"{si}:{shid}:{pk}", "t": t, "pg": si}
+                        if ro:
+                            pr["ro"] = 1
+                        if title:
+                            pr["b"] = 1
+                        paras.append(pr)
+                        n_para += 1
+                    if any(x["t"] for x in paras):
+                        blocks.append({"type": "box", "paras": paras})
+                elif n == "graphicFrame":
+                    tbl = next((x for x in el.iter() if _lname(x.tag) == "tbl"), None)
+                    if tbl is None:
+                        continue
+                    rows = []
+                    for ri, tr in enumerate(tbl.findall(NS_A + "tr"), 1):
+                        row = []
+                        for ci, tc in enumerate(tr.findall(NS_A + "tc"), 1):
+                            cell = []
+                            txb = tc.find(NS_A + "txBody")
+                            for pk, ap in enumerate(txb.findall(NS_A + "p") if txb is not None else [], 1):
+                                t, ro = para_text(ap)
+                                pr = {"id": f"{si}:{shid}:{pk}:{ri}:{ci}", "t": t, "pg": si}
+                                if ro:
+                                    pr["ro"] = 1
+                                cell.append(pr)
+                                n_para += 1
+                            row.append(cell)
+                        rows.append(row)
+                    blocks.append({"type": "table", "rows": rows})
+        walk(tree)
+        if n_para > DOC_MAX_PARAS:
+            break
+    return {"kind": "ppt", "blocks": blocks, "more": n_para > DOC_MAX_PARAS}
+
 
 
 def ensure_hwp_module():
@@ -2731,26 +3304,47 @@ def _clean_para(t):
 
 
 def doc_read(path):
-    """워드·한글 문서 → 폰 뷰어용 {kind, blocks}"""
+    """워드·한글·파워포인트 문서 → 폰 뷰어용 {kind, blocks}"""
     ext = os.path.splitext(path)[1].lower()
     kind = DOC_EXT[ext][0]
-    work = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
-    os.makedirs(work, exist_ok=True)
-    out = os.path.join(work, f"docread_{int(time.time() * 1000)}.json")
+    work = work_dir()
+    stamp = int(time.time() * 1000)
+    if kind == "ppt":
+        if ext == ".pptx":
+            return pptx_read(path)
+        tmp = os.path.join(work, f"pptread_{stamp}.pptx")      # 옛날 형식 → 잠깐 pptx로 바꿔서 읽기 (그림 바꾸기는 안 됨)
+        try:
+            ok, err = ps_job(PPT_PS, {"mode": "convert", "src": path, "dst": tmp, "fmt": 24})
+            if not ok:
+                raise RuntimeError(err)
+            data = pptx_read(tmp)
+        finally:
+            _rm(tmp)
+        data["blocks"] = [b for b in data["blocks"] if b.get("type") != "img"]
+        return data
+    out = os.path.join(work, f"docread_{stamp}.json")
+    hwpx_tmp = os.path.join(work, f"docread_{stamp}.hwpx") if ext == ".hwp" else ""
     if kind == "hwp":
         ensure_hwp_module()
     ok, err = ps_job(WORD_PS if kind == "word" else HWP_PS,
-                     {"mode": "read", "src": path, "out": out, "max": DOC_MAX_PARAS})
+                     {"mode": "read", "src": path, "out": out, "max": DOC_MAX_PARAS, "hwpx": hwpx_tmp})
+    imgs = []
     try:
         if not ok:
             raise RuntimeError(err)
         with open(out, "r", encoding="utf-8-sig") as f:
             raw = json.load(f)
+        try:                                 # 그림 (작은 사진으로)
+            if ext == ".docx":
+                imgs = ooxml_images(path)
+            elif ext == ".hwpx":
+                imgs = hwpx_images(path)
+            elif ext == ".hwp" and os.path.exists(hwpx_tmp):
+                imgs = hwpx_images(hwpx_tmp)
+        except Exception:
+            log_error(traceback.format_exc())
     finally:
-        try:
-            os.remove(out)
-        except OSError:
-            pass
+        _rm(out, hwpx_tmp)
     if isinstance(raw, dict):
         raw = [raw]
     blocks, tables = [], {}
@@ -2784,6 +3378,8 @@ def doc_read(path):
             nr = max(int(k.split(",")[0]) for k in cells)
             nc = max(int(k.split(",")[1]) for k in cells)
             b["rows"] = [[cells.get(f"{r},{c}", []) for c in range(1, nc + 1)] for r in range(1, nr + 1)]
+    if imgs:
+        blocks.insert(0, {"type": "imgs", "items": imgs})
     return {"kind": kind, "blocks": blocks, "more": len(raw) >= DOC_MAX_PARAS}
 
 
@@ -2804,28 +3400,64 @@ def parse_pages(text):
     return ",".join(f"{x}-{y}" if x != y else str(x) for x, y in segs), segs
 
 
-def doc_apply(path, dst, edits, want_print, copies, pages=None, pdf=""):
+def doc_apply(path, dst, edits, want_print, copies, pages=None, pdf="", imgs=None):
+    """폰에서 고친 글자(edits)·그림(imgs)을 원래 프로그램으로 반영 → dst 저장 / pdf / 인쇄"""
     ext = os.path.splitext(path)[1].lower()
     kind, fmt = DOC_EXT[ext]
     clean = []
     for e in edits:
         v = str(e.get("v") if e.get("v") is not None else "")
+        sid = str(e.get("id"))
         if kind == "word":
             try:
-                clean.append({"i": int(e.get("id")), "v": v.replace("\r\n", "\n").replace("\n", "\x0b")})
+                clean.append({"i": int(sid), "v": v.replace("\r\n", "\n").replace("\n", "\x0b")})
             except (TypeError, ValueError):
                 continue
+        elif kind == "ppt":
+            try:
+                a = [int(x) for x in sid.split(":")]
+            except ValueError:
+                continue
+            if len(a) not in (3, 5):
+                continue
+            it = {"s": a[0], "sh": a[1], "p": a[2], "v": v.replace("\r\n", "\n").replace("\n", "\x0b")}
+            if len(a) == 5:
+                it.update({"r": a[3], "c": a[4]})
+            clean.append(it)
         else:
             try:
-                l, p = (int(x) for x in str(e.get("id")).split(","))
+                l, p = (int(x) for x in sid.split(","))
             except ValueError:
                 continue
             clean.append({"l": l, "p": p, "v": v.replace("\r\n", " ").replace("\n", " ")})
     if kind == "hwp":
         ensure_hwp_module()
-    return ps_job(WORD_PS if kind == "word" else HWP_PS,
-                  {"mode": "apply", "src": path, "dst": dst, "fmt": fmt, "edits": clean,
-                   "print": want_print, "copies": copies, "pages": pages or "", "pdf": pdf or ""})
+    src, temps = path, []
+    try:
+        if imgs and ext in IMG_EXT:          # 그림부터 바꾼 사본을 만들고 그걸 열어서 글자 고치기
+            work, stamp = work_dir(), int(time.time() * 1000)
+            if ext == ".hwp":
+                conv = os.path.join(work, f"img_{stamp}_a.hwpx")
+                temps.append(conv)
+                ok, err = ps_job(HWP_PS, {"mode": "convert", "src": path, "dst": conv, "fmt": "HWPX"})
+                if not ok:
+                    return False, f"그림을 바꾸려고 변환하다 실패했어요 ({err})"
+                base = conv
+            else:
+                base = path
+            out = os.path.join(work, f"img_{stamp}_b{'.hwpx' if ext == '.hwp' else ext}")
+            temps.append(out)
+            img_apply(base, imgs, out)
+            src = out
+        if kind == "ppt":
+            segs = parse_pages(pages)[1] if pages else None
+            return ps_job(PPT_PS, {"mode": "apply", "src": src, "dst": dst or "", "fmt": fmt, "edits": clean,
+                                   "print": want_print, "copies": copies, "segs": segs or [], "pdf": pdf or ""})
+        return ps_job(WORD_PS if kind == "word" else HWP_PS,
+                      {"mode": "apply", "src": src, "dst": dst, "fmt": fmt, "edits": clean,
+                       "print": want_print, "copies": copies, "pages": pages or "", "pdf": pdf or ""})
+    finally:
+        _rm(*temps)
 
 
 # ================================================================ 데이터
@@ -5716,7 +6348,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.9"
+VERSION = "4.0"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 

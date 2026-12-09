@@ -1,5 +1,5 @@
 // 웹페이지를 기기에 저장해 두어, 인터넷이 약해도 열리게 함 (체크 내용은 Firebase가 따로 저장)
-const C = "dc-v17";
+const C = "dc-v18";
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(["./", "./index.html", "./manifest.json", "./icon-192.png"]))); });
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", e => {
