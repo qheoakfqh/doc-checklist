@@ -1556,7 +1556,7 @@ class RemoteJobs:
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
         path = d.get("path")
-        if typ in ("print", "open", "fetchfile", "putfile", "xlread", "xlprint", "docread", "docprint") \
+        if typ in ("print", "open", "fetchfile", "putfile", "xlread", "xlprint", "docread", "docprint", "preview") \
                 and not self.known_path(path):
             return self.reply(i, "error", "그 파일을 찾을 수 없어요 (옮겨졌거나 검색 폴더 밖이에요)")
         name = os.path.basename(path or "")
@@ -1634,6 +1634,55 @@ class RemoteJobs:
                     log_error(traceback.format_exc())
                     self.reply(i, "error", f"{prog} 작업 중 오류 ({type(e).__name__}: {e})")
             threading.Thread(target=doc_print_job, daemon=True).start()
+            return
+        if typ == "preview":                         # 고친 내용을 원래 프로그램에 반영해 PDF로 → 폰에서 원본 그대로 보기
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in XL_FMT and ext not in DOC_EXT:
+                return self.reply(i, "error", "엑셀·워드·한글 파일만 미리 볼 수 있어요.")
+            is_xl = ext in XL_FMT
+            prog = "엑셀" if is_xl else ("워드" if DOC_EXT[ext][0] == "word" else "한글")
+            raw = [e for e in (d.get("edits") or []) if isinstance(e, dict)][:3000]
+            edits = [xl_edit_value(e) for e in raw] if is_xl else raw
+            scope, sheet = ("all" if d.get("scope") == "all" else "sheet"), str(d.get("sheet") or "")
+            self.reply(i, "working", f"PC {prog}에서 미리보기를 만드는 중… (20초쯤 걸려요)")
+            blob = "v" + os.urandom(8).hex()
+
+            def preview_job():
+                work = os.path.join(os.environ.get("TEMP") or base_dir(), "DocChecklist")
+                os.makedirs(work, exist_ok=True)
+                pdf = os.path.join(work, f"preview_{int(time.time() * 1000)}.pdf")
+
+                def drop():
+                    try:
+                        os.remove(pdf)
+                    except OSError:
+                        pass
+                try:
+                    with PRINT_LOCK:                 # 엑셀·워드·한글을 한 번에 하나씩만
+                        if is_xl:
+                            ok, err = xl_job({"src": path, "dst": "", "fmt": XL_FMT[ext], "edits": edits,
+                                              "print": False, "scope": scope, "sheet": sheet, "pdf": pdf})
+                        else:
+                            ok, err = doc_apply(path, "", edits, False, 1, None, pdf=pdf)
+                    if not ok or not os.path.exists(pdf):
+                        drop()
+                        return self.reply(i, "error", f"{prog}에서 미리보기를 만들지 못했어요.\n({err or 'PDF가 안 만들어졌어요'})")
+                    size = os.path.getsize(pdf)
+                    if size > FILE_MAX:
+                        drop()
+                        return self.reply(i, "error", f"미리보기가 너무 커요 ({size / 1048576:.1f}MB).")
+
+                    def sent(parts, err2):
+                        drop()
+                        if err2:
+                            return self.reply(i, "error", f"미리보기를 보내지 못했어요 ({err2})")
+                        self.reply(i, "done", "", {"blob": blob, "parts": parts, "size": size})
+                    app.cloud.cmd.put(("upload", pdf, blob, sent))
+                except Exception as e:
+                    drop()
+                    log_error(traceback.format_exc())
+                    self.reply(i, "error", f"미리보기 중 오류 ({type(e).__name__}: {e})")
+            threading.Thread(target=preview_job, daemon=True).start()
             return
         if typ == "xlread":                          # 엑셀 내용을 폰 뷰어로
             ext = os.path.splitext(path)[1].lower()
@@ -2028,6 +2077,166 @@ def xl_shift_formula(fx, dr, dc):
     return '"'.join(parts)
 
 
+XL_INDEXED = [  # 엑셀 기본 색 번호표 (indexed)
+    "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
+    "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
+    "800000", "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080",
+    "9999FF", "993366", "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF",
+    "000080", "FF00FF", "FFFF00", "00FFFF", "800080", "800000", "008080", "0000FF",
+    "00CCFF", "CCFFFF", "CCFFCC", "FFFF99", "99CCFF", "FF99CC", "CC99FF", "FFCC99",
+    "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900", "FF6600", "666699", "969696",
+    "003366", "339966", "003300", "333300", "993300", "993366", "333399", "333333"]
+XL_BORDER = {"thin": "1px solid", "hair": "1px dotted", "dotted": "1px dotted", "dashed": "1px dashed",
+             "dashDot": "1px dashed", "dashDotDot": "1px dashed", "medium": "2px solid",
+             "mediumDashed": "2px dashed", "mediumDashDot": "2px dashed", "mediumDashDotDot": "2px dashed",
+             "slantDashDot": "2px dashed", "thick": "3px solid", "double": "3px double"}
+
+
+def _xl_theme_colors(root):
+    """theme1.xml → 엑셀 테마 색 번호 순서(밝은1, 어두운1, 밝은2, 어두운2, 강조1~6, 링크 2개)"""
+    out = []
+    if root is None:
+        return out
+    a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    cs = root.find(f".//{a}clrScheme")
+    if cs is None:
+        return out
+    names = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+             "hlink", "folHlink"]
+    vals = {}
+    for n in names:
+        e = cs.find(a + n)
+        if e is None or not len(e):
+            continue
+        c = e[0]
+        vals[n] = (c.get("lastClr") if c.tag.endswith("sysClr") else c.get("val")) or "000000"
+    order = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+             "hlink", "folHlink"]
+    return [vals.get(n, "000000") for n in order]
+
+
+def _xl_color(el, theme):
+    """<color rgb|theme|indexed tint> → '#rrggbb' (모르면 None)"""
+    if el is None:
+        return None
+    rgb = None
+    if el.get("rgb"):
+        rgb = el.get("rgb")[-6:]
+    elif el.get("theme") is not None:
+        try:
+            rgb = theme[int(el.get("theme"))]
+        except (ValueError, IndexError):
+            return None
+    elif el.get("indexed") is not None:
+        try:
+            k = int(el.get("indexed"))
+        except ValueError:
+            return None
+        if k == 64:
+            return None                       # 자동(글자=검정, 배경=없음)
+        rgb = XL_INDEXED[k] if 0 <= k < len(XL_INDEXED) else None
+    if not rgb or len(rgb) != 6:
+        return None
+    try:
+        r, g, b = (int(rgb[k:k + 2], 16) for k in (0, 2, 4))
+    except ValueError:
+        return None
+    try:
+        tint = float(el.get("tint") or 0)
+    except ValueError:
+        tint = 0
+    if tint:
+        import colorsys
+        h, l, s_ = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+        l = l * (1 + tint) if tint < 0 else l * (1 - tint) + tint
+        r, g, b = (round(x * 255) for x in colorsys.hls_to_rgb(h, min(1, max(0, l)), s_))
+    return "#%02x%02x%02x" % (r, g, b)
+
+
+def _xl_styles(st, theme):
+    """styles.xml → 칸 서식 번호별 보기용 서식 [{b,i,u,fs,fc,bg,ha,va,w,bl,br,bt,bb} 또는 None] · 기본 글자 크기"""
+    if st is None:
+        return [], 11.0
+
+    def kids(tag):
+        e = st.find(XL_NS + tag)
+        return list(e) if e is not None else []
+    fonts = []
+    for f in kids("fonts"):
+        d = {}
+        if f.find(XL_NS + "b") is not None and f.find(XL_NS + "b").get("val") not in ("0", "false"):
+            d["b"] = 1
+        if f.find(XL_NS + "i") is not None and f.find(XL_NS + "i").get("val") not in ("0", "false"):
+            d["i"] = 1
+        if f.find(XL_NS + "u") is not None and f.find(XL_NS + "u").get("val") != "none":
+            d["u"] = 1
+        if f.find(XL_NS + "strike") is not None and f.find(XL_NS + "strike").get("val") not in ("0", "false"):
+            d["s"] = 1
+        try:
+            d["fs"] = float(f.find(XL_NS + "sz").get("val"))
+        except (AttributeError, TypeError, ValueError):
+            pass
+        c = _xl_color(f.find(XL_NS + "color"), theme)
+        if c and c != "#000000":
+            d["fc"] = c
+        fonts.append(d)
+    base_fs = (fonts[0].get("fs") if fonts else None) or 11.0
+    fills = []
+    for f in kids("fills"):
+        pf = f.find(XL_NS + "patternFill")
+        bg = None
+        if pf is not None and pf.get("patternType") not in (None, "none"):
+            if pf.get("patternType") == "solid":
+                bg = _xl_color(pf.find(XL_NS + "fgColor"), theme) or _xl_color(pf.find(XL_NS + "bgColor"), theme)
+            else:
+                bg = _xl_color(pf.find(XL_NS + "fgColor"), theme)
+        elif f.find(XL_NS + "gradientFill") is not None:
+            stop = f.find(f"{XL_NS}gradientFill/{XL_NS}stop")
+            bg = _xl_color(stop.find(XL_NS + "color"), theme) if stop is not None else None
+        fills.append(bg)
+    borders = []
+    for b in kids("borders"):
+        d = {}
+        for side, key in (("left", "bl"), ("right", "br"), ("top", "bt"), ("bottom", "bb")):
+            e = b.find(XL_NS + side)
+            if e is not None and e.get("style") in XL_BORDER:
+                d[key] = XL_BORDER[e.get("style")] + " " + (_xl_color(e.find(XL_NS + "color"), theme) or "#000000")
+        borders.append(d)
+    out = []
+    for x in kids("cellXfs"):
+        d = {}
+        try:
+            fo = fonts[int(x.get("fontId") or 0)]
+            d.update({k: v for k, v in fo.items() if not (k == "fs" and v == base_fs)})
+        except (IndexError, ValueError):
+            pass
+        try:
+            bg = fills[int(x.get("fillId") or 0)]
+            if bg and bg != "#ffffff":
+                d["bg"] = bg
+        except (IndexError, ValueError):
+            pass
+        try:
+            d.update(borders[int(x.get("borderId") or 0)])
+        except (IndexError, ValueError):
+            pass
+        al = x.find(XL_NS + "alignment")
+        if al is not None:
+            ha = {"center": "c", "centerContinuous": "c", "right": "r", "left": "l", "justify": "l",
+                  "distributed": "c", "fill": "l"}.get(al.get("horizontal") or "")
+            if ha:
+                d["ha"] = ha
+            va = {"top": "t", "center": "m", "justify": "m", "distributed": "m"}.get(al.get("vertical") or "")
+            if va:
+                d["va"] = va
+            if al.get("wrapText") in ("1", "true"):
+                d["w"] = 1
+            if al.get("shrinkToFit") in ("1", "true"):
+                d["sh"] = 1
+        out.append(d or None)
+    return out, base_fs
+
+
 def xlsx_read(path):
     """xlsx 파일 → 폰 뷰어에 보낼 내용 {sheets: [{name, rows, merges, colw, more}]}"""
     import zipfile
@@ -2052,6 +2261,27 @@ def xlsx_read(path):
         cx = st.find(XL_NS + "cellXfs")
         for x in (cx if cx is not None else []):
             xfs.append(int(x.get("numFmtId") or 0))
+    theme_file = next((n for n in sorted(names) if n.startswith("xl/theme/theme") and n.endswith(".xml")), None)
+    try:
+        theme = _xl_theme_colors(xml(theme_file) if theme_file else None)
+    except Exception:
+        theme = []
+    try:
+        xstyles, base_fs = _xl_styles(st, theme)
+    except Exception:
+        log_error(traceback.format_exc())
+        xstyles, base_fs = [], 11.0
+    used = {}                                  # 이 파일에서 실제 쓰인 서식만 보내기 {서식번호: 보낼 번호}
+    style_list = []
+
+    def style_of(sidx):
+        d = xstyles[sidx] if 0 <= sidx < len(xstyles) else None
+        if not d:
+            return None
+        if sidx not in used:
+            used[sidx] = len(style_list)
+            style_list.append(d)
+        return used[sidx]
 
     def fmt_of(sidx):
         fid = xfs[sidx] if 0 <= sidx < len(xfs) else 0
@@ -2075,7 +2305,21 @@ def xlsx_read(path):
         cells, max_r, max_c = {}, 0, 0
         shared_f = {}                          # 공유 수식 기준 {si: (수식, 행, 열)}
         sd = root.find(XL_NS + "sheetData")
+        rowh = {}
+        fp = root.find(XL_NS + "sheetFormatPr")
+        try:
+            def_h = float(fp.get("defaultRowHeight")) if fp is not None and fp.get("defaultRowHeight") else 15.0
+        except ValueError:
+            def_h = 15.0
         for row in (sd if sd is not None else []):
+            try:
+                rn = int(row.get("r") or 0)
+                if rn and row.get("hidden") in ("1", "true"):
+                    rowh[rn] = 0
+                elif rn and row.get("ht"):
+                    rowh[rn] = float(row.get("ht"))
+            except ValueError:
+                pass
             for c in row.findall(XL_NS + "c"):
                 ref = c.get("r")
                 if not ref:
@@ -2118,11 +2362,21 @@ def xlsx_read(path):
                             fx = xl_shift_formula(base, r - br, col - bc)
                     else:
                         fx = f.text
-                if not text and f is None:
-                    continue
                 if r > XL_MAX_ROWS or col > XL_MAX_COLS:
                     continue
+                try:
+                    sty = style_of(int(c.get("s") or 0))
+                except ValueError:
+                    sty = None
+                if not text and f is None:
+                    if sty is None:
+                        continue
+                    cells[(r, col)] = {"v": "", "k": "s", "e": 1, "st": sty}   # 빈칸이지만 테두리·색이 있음
+                    max_r, max_c = max(max_r, r), max(max_c, col)
+                    continue
                 cell = {"v": text, "k": kind}
+                if sty is not None:
+                    cell["st"] = sty
                 if raw is not None:
                     cell["x"] = raw
                 if code and code.lower() != "general":
@@ -2162,8 +2416,11 @@ def xlsx_read(path):
         rows = [[cells.get((r, c)) for c in range(1, max_c + 1)] for r in range(1, max_r + 1)]
         sheets.append({"name": sh.get("name"), "rows": rows, "merges": merges,
                        "colw": [colw.get(c, 64) for c in range(1, max_c + 1)],
+                       "rowh": [round(rowh.get(r, def_h), 1) for r in range(1, max_r + 1)],
+                       "grid": not any(sv.get("showGridLines") in ("0", "false")
+                                       for sv in root.iter(XL_NS + "sheetView")),
                        "more": len(sd) > XL_MAX_ROWS if sd is not None else False})
-    return {"sheets": sheets}
+    return {"sheets": sheets, "styles": style_list, "fs": base_fs}
 
 
 def run_ps_encoded(script, timeout=180):
@@ -2203,6 +2460,11 @@ try {
     else { $c.Value2 = [string]$e.v }
   }
   if ($j.dst) { $wb.SaveAs([string]$j.dst, [int]$j.fmt) }
+  if ($j.pdf) {
+    $pt = $wb
+    if ($j.scope -ne 'all' -and $j.sheet) { $pt = $wb.Worksheets.Item([string]$j.sheet) }
+    $pt.ExportAsFixedFormat(0, [string]$j.pdf)
+  }
   if ($j.print) {
     $target = $wb
     if ($j.scope -ne 'all' -and $j.sheet) { $target = $wb.Worksheets.Item([string]$j.sheet) }
@@ -2320,6 +2582,7 @@ try {
       $r.Text = [string]$e.v
     }
     if ($j.dst) { $doc.SaveAs2([string]$j.dst, [int]$j.fmt) }
+    if ($j.pdf) { $doc.ExportAsFixedFormat([string]$j.pdf, 17) }
     if ($j.print) {
       if ($j.pages) { $doc.PrintOut($false, $false, 4, '', '', '', 0, [int]$j.copies, [string]$j.pages) }
       else { $doc.PrintOut($false, $false, 0, '', '', '', 0, [int]$j.copies) }
@@ -2376,6 +2639,7 @@ try {
       [void]$hwp.Run('Cancel')
     }
     if ($j.dst) { if (-not $hwp.SaveAs([string]$j.dst, [string]$j.fmt, '')) { throw '고친 파일을 저장하지 못했어요' } }
+    if ($j.pdf) { if (-not $hwp.SaveAs([string]$j.pdf, 'PDF', '')) { throw 'PDF로 만들지 못했어요' } }
     if ($j.print) {
       $pp = $hwp.HParameterSet.HPrint
       [void]$hwp.HAction.GetDefault('Print', $pp.HSet)
@@ -2503,7 +2767,7 @@ def parse_pages(text):
     return ",".join(f"{x}-{y}" if x != y else str(x) for x, y in segs), segs
 
 
-def doc_apply(path, dst, edits, want_print, copies, pages=None):
+def doc_apply(path, dst, edits, want_print, copies, pages=None, pdf=""):
     ext = os.path.splitext(path)[1].lower()
     kind, fmt = DOC_EXT[ext]
     clean = []
@@ -2524,7 +2788,7 @@ def doc_apply(path, dst, edits, want_print, copies, pages=None):
         ensure_hwp_module()
     return ps_job(WORD_PS if kind == "word" else HWP_PS,
                   {"mode": "apply", "src": path, "dst": dst, "fmt": fmt, "edits": clean,
-                   "print": want_print, "copies": copies, "pages": pages or ""})
+                   "print": want_print, "copies": copies, "pages": pages or "", "pdf": pdf or ""})
 
 
 # ================================================================ 데이터
@@ -5415,7 +5679,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "3.7"
+VERSION = "3.8"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
