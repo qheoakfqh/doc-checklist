@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import random
+import re
 import ssl
 import stat
 import string
@@ -1259,6 +1260,49 @@ class CloudSync:
 
 # ================================================================ 폰 → PC 문서 (검색 · 인쇄 · 열기)
 REMOTE_LOG = os.path.join(REC_DIR, "폰요청_기록.txt")
+ARCHIVE_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "DocChecklist", "폰수정본")
+ARCHIVE_DAYS = 30
+
+
+def archive_path(name, ext):
+    """폰에서 고친 파일은 공유폴더가 아니라 이 PC 안 보관함에 (다른 사람이 헷갈리지 않게)"""
+    os.makedirs(ARCHIVE_DIR, exist_ok=True)
+    stem = os.path.splitext(name)[0]
+    base = os.path.join(ARCHIVE_DIR, f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}")
+    out, k = base + ext, 1
+    while os.path.exists(out):
+        k += 1
+        out = f"{base}_{k}{ext}"
+    return out
+
+
+def archive_list():
+    """보관함 정리(30일 지난 것 지우기) 후 목록 [(이름, 경로, 고친 시각)] 최근 것부터"""
+    out, limit = [], time.time() - ARCHIVE_DAYS * 86400
+    try:
+        names = os.listdir(ARCHIVE_DIR)
+    except OSError:
+        return out
+    for n in names:
+        fp = os.path.join(ARCHIVE_DIR, n)
+        try:
+            m = os.path.getmtime(fp)
+            if not os.path.isfile(fp):
+                continue
+            if m < limit:
+                os.remove(fp)
+                continue
+        except OSError:
+            continue
+        out.append((n, fp, m))
+    return sorted(out, key=lambda x: -x[2])
+
+
+def in_archive(path):
+    try:
+        return os.path.normcase(os.path.dirname(os.path.abspath(path))) == os.path.normcase(os.path.abspath(ARCHIVE_DIR))
+    except (TypeError, ValueError):
+        return False
 SKIP_PRINTERS = ("fax", "팩스", "pdf", "xps", "onenote")   # PC에서 저장 창이 뜨는 가상 프린터 등
 PRINT_LOCK = threading.Lock()
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
@@ -1552,6 +1596,8 @@ class RemoteJobs:
         if self._paths_src is not files or len(self._paths) != len(files):
             self._paths = {os.path.normcase(f[2]) for f in list(files)}
             self._paths_src = files
+        if isinstance(path, str) and in_archive(path) and os.path.isfile(path):
+            return True                           # 폰에서 고쳐서 보관함에 둔 파일
         return (isinstance(path, str) and os.path.normcase(path) in self._paths
                 and os.path.isfile(path))
 
@@ -1578,6 +1624,11 @@ class RemoteJobs:
             return self.reply(i, "done", f"{len(hits)}개 찾음" + (" (60개까지만 보여요)" if len(hits) > 60 else ""),
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
+        if typ == "archive":                         # 폰 수정본 보관함 목록
+            items = [{"n": n, "p": fp, "t": EXT_TYPES.get(os.path.splitext(n)[1].lower(), "other"),
+                      "m": int(m * 1000), "d": "폰 수정본 보관함"} for n, fp, m in archive_list()[:100]]
+            return self.reply(i, "done", f"📁 폰 수정본 {len(items)}개 · {ARCHIVE_DAYS}일이 지나면 저절로 지워져요",
+                              {"items": items, "total": len(items)})
         path = d.get("path")
         if typ in ("print", "open", "fetchfile", "putfile", "xlread", "xlprint", "docread", "docprint", "preview") \
                 and not self.known_path(path):
@@ -1623,8 +1674,7 @@ class RemoteJobs:
             pages, _ = parse_pages(d.get("pages"))
             if d.get("pages") and not pages:
                 return self.reply(i, "error", "페이지를 5-10 이나 1,3,5-7 처럼 써 주세요.")
-            stem = os.path.splitext(name)[0]
-            new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
+            new_path = archive_path(re.sub(r"_폰수정_\d{6}_\d{6}$", "", os.path.splitext(name)[0]) + ext, ext)
             new_name = os.path.basename(new_path)
             self.log(who, f"폰 뷰어로 {len(edits)}곳 고침" + (f" + 인쇄 {copies}부" if want_print else ""), new_path)
             app.toast(f"📱 {who} 님이 폰에서 고친 {prog} 문서" + (" 인쇄" if want_print else " 저장") + f": {new_name}", 4000)
@@ -1646,11 +1696,7 @@ class RemoteJobs:
                                 set_default_printer(default)
                     if not ok:
                         return self.reply(i, "error", f"{prog}에서 고치지 못했어요.\n({err})")
-                    files = app.indexer.files
-                    if files is not None and os.path.exists(new_path):
-                        files.append((norm(new_name), new_name, new_path, EXT_TYPES.get(ext, "word"), time.time(),
-                                      norm(os.path.dirname(new_path))))
-                    msg = f"💾 PC에 저장했어요: {new_name}"
+                    msg = f"💾 PC 보관함에 저장했어요 ({ARCHIVE_DAYS}일 뒤 자동 삭제): {new_name}"
                     if want_print:
                         msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부" + (f" · {pages}쪽" if pages else "")
                     self.reply(i, "done", msg)
@@ -1786,8 +1832,7 @@ class RemoteJobs:
             pages, segs = parse_pages(d.get("pages"))
             if d.get("pages") and not pages:
                 return self.reply(i, "error", "페이지를 5-10 이나 1,3,5-7 처럼 써 주세요.")
-            stem = os.path.splitext(name)[0]
-            new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
+            new_path = archive_path(re.sub(r"_폰수정_\d{6}_\d{6}$", "", os.path.splitext(name)[0]) + ext, ext)
             new_name = os.path.basename(new_path)
             self.log(who, f"폰 뷰어로 {len(edits)}칸 고침" + (f" + 인쇄 {copies}부" if want_print else ""), new_path)
             app.toast(f"📱 {who} 님이 폰에서 고친 엑셀" + (" 인쇄" if want_print else " 저장") + f": {new_name}", 4000)
@@ -1813,11 +1858,7 @@ class RemoteJobs:
                                 set_default_printer(default)
                     if not ok:
                         return self.reply(i, "error", f"엑셀에서 고치지 못했어요.\n({err})")
-                    files = app.indexer.files
-                    if files is not None and os.path.exists(new_path):
-                        files.append((norm(new_name), new_name, new_path, "excel", time.time(),
-                                      norm(os.path.dirname(new_path))))
-                    msg = f"💾 PC에 저장했어요: {new_name}"
+                    msg = f"💾 PC 보관함에 저장했어요 ({ARCHIVE_DAYS}일 뒤 자동 삭제): {new_name}"
                     if want_print:
                         msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부" + (f" · {pages}쪽" if pages else "")
                     self.reply(i, "done", msg)
@@ -1859,8 +1900,7 @@ class RemoteJobs:
             blob, printer, want_print = str(d.get("blob") or ""), str(d.get("printer") or ""), bool(d.get("print"))
             if not blob or not 1 <= parts <= 25:
                 return self.reply(i, "error", "파일이 잘못 왔어요. 다시 보내 주세요.")
-            stem = os.path.splitext(name)[0]
-            new_path = os.path.join(os.path.dirname(path), f"{stem}_폰수정_{time.strftime('%y%m%d_%H%M%S')}{ext}")
+            new_path = archive_path(re.sub(r"_폰수정_\d{6}_\d{6}$", "", os.path.splitext(name)[0]) + ext, ext)
             new_name = os.path.basename(new_path)
             self.log(who, "폰에서 고친 파일 받음" + (f" + 인쇄 {copies}부" if want_print else ""), new_path)
             app.toast(f"📱 {who} 님이 고친 파일을 보냈어요: {new_name}", 4000)
@@ -1879,13 +1919,9 @@ class RemoteJobs:
                     raw = base64.b64decode(data)
                     with open(new_path, "wb") as f:
                         f.write(raw)
-                    files = app.indexer.files
-                    if files is not None:            # 검색 목록에 바로 추가 (인쇄·다시 받기 가능하게)
-                        files.append((norm(new_name), new_name, new_path, EXT_TYPES[ext], time.time(),
-                                      norm(os.path.dirname(new_path))))
                 except Exception as e:
                     return fin(False, f"PC에 저장하지 못했어요 ({type(e).__name__}: {e})")
-                saved = f"💾 PC에 저장했어요: {new_name}"
+                saved = f"💾 PC 보관함에 저장했어요 ({ARCHIVE_DAYS}일 뒤 자동 삭제): {new_name}"
                 if not want_print:
                     return fin(True, saved)
 
@@ -6348,7 +6384,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.0"
+VERSION = "4.1"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
