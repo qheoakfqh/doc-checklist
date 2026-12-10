@@ -2353,6 +2353,212 @@ def _xl_styles(st, theme):
     return out, base_fs
 
 
+XL_SCHEME = {"lt1": 0, "bg1": 0, "dk1": 1, "tx1": 1, "lt2": 2, "bg2": 2, "dk2": 3, "tx2": 3,
+             "accent1": 4, "accent2": 5, "accent3": 6, "accent4": 7, "accent5": 8, "accent6": 9,
+             "hlink": 10, "folHlink": 11}
+
+
+def _dml_color(el, theme):
+    """도형 색 (<a:solidFill> 안쪽) → '#rrggbb'"""
+    if el is None:
+        return None
+    c = next(iter(el), None)
+    if c is None:
+        return None
+    n, rgb = _lname(c.tag), None
+    if n == "srgbClr":
+        rgb = c.get("val")
+    elif n == "schemeClr":
+        k = XL_SCHEME.get(c.get("val"))
+        rgb = theme[k] if k is not None and k < len(theme) else None
+    elif n == "sysClr":
+        rgb = c.get("lastClr")
+    elif n == "prstClr":
+        rgb = {"black": "000000", "white": "FFFFFF", "red": "FF0000", "blue": "0000FF", "yellow": "FFFF00"}.get(c.get("val"))
+    if not rgb or len(rgb) != 6:
+        return None
+    try:
+        r, g, b = (int(rgb[k:k + 2], 16) / 255 for k in (0, 2, 4))
+    except ValueError:
+        return None
+    mod = {_lname(m.tag): int(m.get("val") or 0) / 100000 for m in c}
+    if "lumMod" in mod or "lumOff" in mod:
+        h, l, s_ = _rgb_hls(r, g, b)
+        l = min(1, max(0, l * mod.get("lumMod", 1) + mod.get("lumOff", 0)))
+        r, g, b = _hls_rgb(h, l, s_)
+    if "shade" in mod:
+        r, g, b = (x * mod["shade"] for x in (r, g, b))
+    if "tint" in mod:
+        r, g, b = (x * mod["tint"] + (1 - mod["tint"]) for x in (r, g, b))
+    return "#%02x%02x%02x" % tuple(round(min(1, max(0, x)) * 255) for x in (r, g, b))
+
+
+def xl_drawings(files, theme, media):
+    """시트마다 그림·글상자 위치 {시트이름: [{k:"img"|"sp", a:[c1,co1,r1,ro1,c2,co2,r2,ro2] (0부터·px), f:[x,y,w,h] 비율, ...}]}
+    media: {그림 파일: 작은 사진} — 같은 그림은 한 번만 보냄"""
+    import xml.etree.ElementTree as ET
+    out, n_img = {}, 0
+    for part, info in _img_parts(files, ".xlsx"):
+        root = ET.fromstring(files[part])
+        rels = _rels(files, part)
+        blip_k, k = {}, -1
+        for el in root.iter():
+            if _lname(el.tag) == "blip" and any(a.endswith("}embed") for a in el.attrib):
+                k += 1
+                blip_k[el] = k
+        items = out.setdefault(info["sheet"], [])
+        emu = lambda v: round(int(v or 0) / 9525)
+
+        def cell_pt(e):
+            d = {_lname(c.tag): c.text for c in e}
+            return int(d.get("col") or 0), emu(d.get("colOff")), int(d.get("row") or 0), emu(d.get("rowOff"))
+
+        def xfrm(el):
+            for c in el:
+                if _lname(c.tag) in ("spPr", "grpSpPr"):
+                    x = next((y for y in c if _lname(y.tag) == "xfrm"), None)
+                    if x is not None:
+                        return x
+            return None
+
+        def box(x):
+            if x is None:
+                return None
+            d = {_lname(c.tag): c for c in x}
+            if "off" not in d or "ext" not in d:
+                return None
+            o, e = d["off"], d["ext"]
+            r = [int(o.get("x") or 0), int(o.get("y") or 0), int(e.get("cx") or 0), int(e.get("cy") or 0)]
+            if "chOff" in d and "chExt" in d:
+                r += [int(d["chOff"].get("x") or 0), int(d["chOff"].get("y") or 0),
+                      int(d["chExt"].get("cx") or 0), int(d["chExt"].get("cy") or 0)]
+            return r
+
+        def walk(node, anc, frac, space):
+            """space: 그룹 안쪽 좌표계 [x, y, cx, cy] — 그 안 도형 위치를 비율로 바꿔 frac에 맞춤"""
+            for el in node:
+                n = _lname(el.tag)
+                if n not in ("pic", "sp", "grpSp", "graphicFrame", "cxnSp"):
+                    continue
+                f = frac
+                b = box(xfrm(el)) if space else None
+                if space and b and space[2] and space[3]:
+                    f = [frac[0] + (b[0] - space[0]) / space[2] * frac[2], frac[1] + (b[1] - space[1]) / space[3] * frac[3],
+                         b[2] / space[2] * frac[2], b[3] / space[3] * frac[3]]
+                f = [round(x, 4) for x in f]
+                if n == "grpSp":
+                    gb = box(xfrm(el))
+                    inner = gb[4:8] if gb and len(gb) == 8 else (gb[:4] if gb else None)
+                    walk(el, anc, f, inner)
+                    continue
+                if len(items) >= 300:
+                    return
+                if n == "pic" or (n == "sp" and any(b_ in blip_k for b_ in el.iter())):
+                    bl = next((b_ for b_ in el.iter() if b_ in blip_k), None)
+                    if bl is not None:
+                        rid = next((v for a, v in bl.attrib.items() if a.endswith("}embed")), None)
+                        t = rels.get(rid)
+                        mk = t[0] if t else ""
+                        if mk and mk not in media and len(media) < 200 and mk in files:
+                            media[mk] = _thumb(files[mk])[0]
+                        items.append({"k": "img", "id": f"{part}#{blip_k[bl]}", "a": anc, "f": f, "m": mk})
+                        continue
+                if n == "graphicFrame":
+                    items.append({"k": "sp", "a": anc, "f": f, "t": "📊 차트", "ln": "#9aa4b2", "al": "c", "va": "m"})
+                    continue
+                if n == "cxnSp":
+                    ln = None
+                    sp = next((c for c in el if _lname(c.tag) == "spPr"), None)
+                    lne = next((c for c in sp if _lname(c.tag) == "ln"), None) if sp is not None else None
+                    if lne is not None:
+                        ln = _dml_color(next((c for c in lne if _lname(c.tag) == "solidFill"), None), theme)
+                    items.append({"k": "ln", "a": anc, "f": f, "ln": ln or "#333333"})
+                    continue
+                d = {"k": "sp", "a": anc, "f": f}
+                sp = next((c for c in el if _lname(c.tag) == "spPr"), None)
+                if sp is not None:
+                    for c in sp:
+                        cn = _lname(c.tag)
+                        if cn == "solidFill":
+                            d["bg"] = _dml_color(c, theme)
+                        elif cn == "ln":
+                            if any(_lname(x.tag) == "noFill" for x in c):
+                                d["ln"] = ""
+                            else:
+                                d["ln"] = _dml_color(next((x for x in c if _lname(x.tag) == "solidFill"), None), theme) or "#333333"
+                                try:
+                                    d["lw"] = max(1, round(int(c.get("w") or 9525) / 9525))
+                                except ValueError:
+                                    pass
+                        elif cn == "prstGeom" and c.get("prst") in ("ellipse",):
+                            d["ov"] = 1
+                        elif cn == "prstGeom" and c.get("prst") in ("roundRect",):
+                            d["rr"] = 1
+                st = next((c for c in el if _lname(c.tag) == "style"), None)
+                if st is not None:
+                    for c in st:
+                        if _lname(c.tag) == "lnRef" and "ln" not in d and c.get("idx") not in ("0", None):
+                            d["ln"] = _dml_color(c, theme) or "#333333"
+                        if _lname(c.tag) == "fillRef" and "bg" not in d and c.get("idx") not in ("0", None):
+                            d["bg"] = _dml_color(c, theme)
+                if d.get("ln") == "":
+                    d.pop("ln")
+                tx = next((c for c in el if _lname(c.tag) == "txBody"), None)
+                if tx is not None:
+                    lines, first = [], None
+                    for ap in tx:
+                        if _lname(ap.tag) != "p":
+                            continue
+                        ppr = next((c for c in ap if _lname(c.tag) == "pPr"), None)
+                        if ppr is not None and "al" not in d and ppr.get("algn"):
+                            d["al"] = {"ctr": "c", "r": "r", "just": "l", "dist": "c"}.get(ppr.get("algn"), "l")
+                        buf = []
+                        for c in ap:
+                            cn = _lname(c.tag)
+                            if cn in ("r", "fld"):
+                                rpr = next((x for x in c if _lname(x.tag) == "rPr"), None)
+                                if first is None and rpr is not None:
+                                    first = rpr
+                                t = next((x for x in c if _lname(x.tag) == "t"), None)
+                                buf.append(t.text or "" if t is not None else "")
+                            elif cn == "br":
+                                buf.append("\n")
+                        lines.append("".join(buf))
+                    txt = "\n".join(lines).strip("\n")
+                    if txt:
+                        d["t"] = txt
+                    if first is not None:
+                        if first.get("sz"):
+                            d["fs"] = int(first.get("sz")) / 100
+                        if first.get("b") == "1":
+                            d["b"] = 1
+                        fc = _dml_color(next((x for x in first if _lname(x.tag) == "solidFill"), None), theme)
+                        if fc:
+                            d["fc"] = fc
+                    bp = next((c for c in tx if _lname(c.tag) == "bodyPr"), None)
+                    if bp is not None:
+                        d["va"] = {"ctr": "m", "b": "b"}.get(bp.get("anchor") or "", "t")
+                        if bp.get("vert") in ("vert", "eaVert", "wordArtVert"):
+                            d["vt"] = 1
+                if d.get("t") or d.get("bg") or d.get("ln"):
+                    items.append(d)
+
+        for anc_el in root:
+            an = _lname(anc_el.tag)
+            fr = next((c for c in anc_el if _lname(c.tag) == "from"), None)
+            to = next((c for c in anc_el if _lname(c.tag) == "to"), None)
+            ext = next((c for c in anc_el if _lname(c.tag) == "ext"), None)
+            if an == "twoCellAnchor" and fr is not None and to is not None:
+                anc = [*cell_pt(fr), *cell_pt(to)]
+            elif an == "oneCellAnchor" and fr is not None and ext is not None:
+                c1, co1, r1, ro1 = cell_pt(fr)
+                anc = [c1, co1, r1, ro1, -1, emu(ext.get("cx")), -1, emu(ext.get("cy"))]   # -1: 크기로 지정
+            else:
+                continue
+            walk(anc_el, anc, [0, 0, 1, 1], None)
+    return {k: v for k, v in out.items() if v}
+
+
 def xl_img_src(path, imgs):
     """엑셀 그림 바꾸기: 그림을 바꾼 사본 경로와 지울 임시 파일 (그림 없으면 원본 그대로)"""
     ext = os.path.splitext(path)[1].lower()
@@ -2546,20 +2752,20 @@ def xlsx_read(path, with_imgs=False):
                        "grid": not any(sv.get("showGridLines") in ("0", "false")
                                        for sv in root.iter(XL_NS + "sheetView")),
                        "more": len(sd) > XL_MAX_ROWS if sd is not None else False})
-    if with_imgs:                              # 그림: 그 시트의 놓인 칸에 작게 보여 주기
+    media = {}
+    if with_imgs:                              # 그림·글상자: 엑셀처럼 그 자리에 겹쳐 보여 주기
         try:
-            by_sheet = {}
-            for it in ooxml_images(path):
-                by_sheet.setdefault(it.get("sheet"), []).append(it)
+            with zipfile.ZipFile(path) as zz:
+                files = {n: zz.read(n) for n in zz.namelist()}
+            draws = xl_drawings(files, theme, media)
             for sd_ in sheets:
-                if sd_["name"] not in by_sheet:
+                lst = draws.get(sd_["name"])
+                if not lst:
                     continue
-                lst = [it for it in by_sheet[sd_["name"]]
-                       if 1 <= it.get("r", 1) <= XL_MAX_ROWS and 1 <= it.get("c", 1) <= XL_MAX_COLS]
-                sd_["imgs"] = lst
-                need_r = max([len(sd_["rows"])] + [it.get("r", 1) for it in lst])
-                need_c = max([len(sd_["colw"])] + [it.get("c", 1) for it in lst])
-                for row in sd_["rows"]:                 # 그림이 표 밖에 있으면 그 칸까지 넓히기
+                sd_["draw"] = lst
+                need_r = min(XL_MAX_ROWS, max([len(sd_["rows"])] + [max(d_["a"][2], d_["a"][6]) + 1 for d_ in lst]))
+                need_c = min(XL_MAX_COLS, max([len(sd_["colw"])] + [max(d_["a"][0], d_["a"][4]) + 1 for d_ in lst]))
+                for row in sd_["rows"]:                 # 그림이 표 밖까지 있으면 그 칸까지 넓히기
                     row.extend([None] * (need_c - len(row)))
                 while len(sd_["rows"]) < need_r:
                     sd_["rows"].append([None] * need_c)
@@ -2567,7 +2773,7 @@ def xlsx_read(path, with_imgs=False):
                 sd_["rowh"].extend([15.0] * (need_r - len(sd_["rowh"])))
         except Exception:
             log_error(traceback.format_exc())
-    return {"sheets": sheets, "styles": style_list, "fs": base_fs}
+    return {"sheets": sheets, "styles": style_list, "fs": base_fs, "media": media}
 
 
 def run_ps_encoded(script, timeout=180):
@@ -6384,7 +6590,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.1"
+VERSION = "4.2"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
