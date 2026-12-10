@@ -1707,6 +1707,43 @@ class RemoteJobs:
             return self.reply(i, "done", f"{len(hits)}개 찾음" + (" (60개까지만 보여요)" if len(hits) > 60 else ""),
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
+        if typ == "pdfput":                          # 폰에서 고친 PDF → 보관함에 저장 · 단면 인쇄
+            name = os.path.basename(str(d.get("name") or "문서.pdf"))
+            if not name.lower().endswith(".pdf"):
+                name += ".pdf"
+            want_print = d.get("print") is not False
+            printer = d.get("printer") or None
+            try:
+                copies = max(1, min(int(d.get("copies") or 1), 50))
+            except (TypeError, ValueError):
+                copies = 1
+            self.reply(i, "working", "PC로 PDF를 보내는 중…")
+
+            def pdf_job():
+                try:
+                    got = self.fetch_imgs({"imgs": [{"id": "pdf", "blob": d.get("blob"), "parts": d.get("parts")}]})
+                    data = got[0]["data"] if got else b""
+                    if not data.startswith(b"%PDF") or len(data) > FILE_MAX:
+                        return self.reply(i, "error", "PDF 파일이 아니거나 너무 커요.")
+                    stem = re.sub(r"_폰수정_\d{6}_\d{6}(_\d+)?$", "", os.path.splitext(name)[0])
+                    new_path = archive_path(stem + ".pdf", ".pdf")
+                    with open(new_path, "wb") as f:
+                        f.write(data)
+                    new_name = os.path.basename(new_path)
+                    self.log(who, "폰에서 PDF 고침" + (" · 인쇄" if want_print else ""), new_path)
+                    msg = f"💾 PC 보관함에 저장했어요 ({ARCHIVE_DAYS}일 뒤 자동 삭제): {new_name}"
+                    if not want_print:
+                        return self.reply(i, "done", msg)
+                    self.reply(i, "working", "PC에서 인쇄하는 중…")
+
+                    def printed(ok, m):
+                        self.reply(i, "done" if ok else "error", msg + "\n" + m)
+                    print_file(new_path, printer, copies, printed)
+                except Exception as e:
+                    log_error(traceback.format_exc())
+                    self.reply(i, "error", f"PDF 처리 중 오류 ({type(e).__name__}: {e})")
+            threading.Thread(target=pdf_job, daemon=True).start()
+            return
         if typ == "archive":                         # 폰 수정본 보관함 목록
             items = [{"n": n, "p": fp, "t": EXT_TYPES.get(os.path.splitext(n)[1].lower(), "other"),
                       "m": int(m * 1000), "d": "폰 수정본 보관함"} for n, fp, m in archive_list()[:100]]
@@ -6676,7 +6713,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.4"
+VERSION = "4.5"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 

@@ -212,6 +212,29 @@ input:focus,select:focus{border-color:var(--accent)}
 .ibtn{display:flex;gap:8px;margin:10px 0}
 .ibtn label{flex:1;text-align:center;padding:12px 6px;border-radius:10px;background:var(--chip);font-weight:800;cursor:pointer}
 .ibtn input{display:none}
+#pe{position:fixed;inset:0;z-index:45;background:#525659;display:flex;flex-direction:column}
+#pe .xh{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+#pe .xh .xt{flex:1;min-width:0;font-weight:800;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pe .xh button,#pe .ps button{padding:9px 12px;border-radius:8px;background:var(--chip);font-weight:800;font-size:14px;white-space:nowrap}
+#pe .xh button.pr{background:var(--accent);color:#fff}
+#pe .ps{display:flex;gap:6px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);font-size:13px}
+#pe .ps button.on{background:var(--accent);color:#fff}
+#pe .ps span{margin-left:auto;color:var(--muted)}
+#pe .pb{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:10px 0 80px}
+#pe .pw{color:#eee;text-align:center;padding:60px 20px;line-height:1.8;font-weight:700}
+#pe .pg{position:relative;margin:0 auto 12px;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+#pe .pg canvas{display:block;width:100%;height:100%}
+#pe .po{position:absolute;inset:0}
+#pe .pt{position:absolute;cursor:pointer;border-radius:2px;background:rgba(59,130,246,.07)}
+#pe .pt.ed{background:#fff;outline:2px solid #f5c400;color:#000;white-space:pre;overflow:visible;line-height:1.2;font-family:Pretendard,"Malgun Gothic",sans-serif;z-index:2}
+#pe .pi{position:absolute;outline:2px dashed rgba(234,88,12,.75);outline-offset:-2px;cursor:pointer}
+#pe .pi img{width:100%;height:100%;display:block}
+#pe .pi.ed{outline:3px solid #f5c400}
+#pe .pa{position:absolute;white-space:pre;color:#000;outline:2px solid #22c55e;background:rgba(255,255,255,.75);line-height:1.2;cursor:pointer;font-family:Pretendard,"Malgun Gothic",sans-serif;z-index:3}
+#pe.add .pg{cursor:crosshair}
+#pe .pz{position:absolute;right:12px;bottom:16px;display:flex;gap:6px;z-index:5}
+#pe .pz button{width:44px;height:44px;border-radius:22px;background:rgba(0,0,0,.65);color:#fff;font-size:20px;font-weight:800}
+#pe .pz span{align-self:center;color:#fff;background:rgba(0,0,0,.55);border-radius:12px;padding:4px 8px;font-size:12px;font-weight:700}
 #pv{position:fixed;inset:0;z-index:46;background:#525659;display:flex;flex-direction:column}
 #pv .xh{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
 #pv .xh .xt{flex:1;min-width:0;font-weight:800;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -387,6 +410,7 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
       setTimeout(() => {
         let r;
         if (d.type === "hello") r = { state: "done", res: { pc: "DESKTOP-현장", ver: "2.0", printers: ["사무실 프린터", "현장 복합기 (2층)"], def: "사무실 프린터", allow: true, files: 1234 } };
+        else if (d.type === "pdfput") { window.__lastCmd = d; window.__lastPdf = Array.from({ length: d.parts }, (_, k) => mockBlobs[`${d.blob}-${k}`]).join(""); r = { state: "done", msg: "💾 PC 보관함에 저장했어요 (30일 뒤 자동 삭제): x_폰수정.pdf\n🖨 인쇄 보냈어요 · 사무실 프린터 · 1부 · 단면" }; }
         else if (d.type === "archive") r = { state: "done", msg: "📁 폰 수정본 1개 · 30일이 지나면 저절로 지워져요", res: { items: [{ n: "장비허가서 양식_폰수정_261209_140500.xlsx", p: "C:\\Users\\USER\\AppData\\Local\\DocChecklist\\폰수정본\\장비허가서 양식_폰수정_261209_140500.xlsx", t: "excel", m: Date.now(), d: "폰 수정본 보관함" }] } };
         else if (d.type === "search") { const q = d.q.replace(/\s/g, ""); const it = files.filter(n => n.replace(/\s/g, "").includes(q) || q === "전체").map((n, k) => ({ n, p: "C:\\Users\\USER\\Documents\\현장서류\\" + n, t: T[n.split(".").pop()], m: Date.now() - k * 86400000, d: "C:\\Users\\USER\\Documents\\현장서류" })).filter(x => d.t === "all" || x.t === d.t);
           r = { state: "done", msg: it.length + "개 찾음", res: { items: it, total: it.length } }; }
@@ -425,7 +449,7 @@ function connectMock(ws) {   // 시험용: 브라우저 안에만 저장
 const cmds = {}, watchers = {}, mockBlobs = {};
 
 /* ---------------------------------------------------------------- 상태 */
-const WEBVER = "12.10b";   // 폰에 새 버전이 들어왔는지 ⚙ 기타 맨 아래에서 확인
+const WEBVER = "12.10c";   // 폰에 새 버전이 들어왔는지 ⚙ 기타 맨 아래에서 확인
 const PCONLY = /[?&]pc=1/.test(location.search);   // 현장 툴킷 안에서 'PC 문서'만 보여 줄 때
 const S = {
   user: store.get("user"),       // {code, name}
@@ -943,7 +967,7 @@ function pcDraw() {
         <div class="fm"><div class="fn">${esc(f.n)}</div><div class="fd">${esc(shortDir(f.d))} · ${fmtDay(f.m)}</div></div>
         <div class="fb2"><button class="pr" data-a="print" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "print" ? '<span class="spin">⏳</span>' : "🖨 인쇄"}</button>
           ${f.t === "pdf" ? `<button data-a="pv" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>👁 보기</button>` : ""}
-          ${["excel", "word", "hwp", "ppt"].includes(f.t) ? `<button data-a="xlopen" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "xl" ? '<span class="spin">⏳</span>' : "✏️ 열기"}</button>` : ""}
+          ${["excel", "word", "hwp", "ppt", "pdf"].includes(f.t) ? `<button data-a="xlopen" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] === "xl" ? '<span class="spin">⏳</span>' : "✏️ 열기"}</button>` : ""}
           <button data-a="more" data-k="${k}" ${PC.busy[f.p] ? "disabled" : ""}>${PC.busy[f.p] && PC.busy[f.p] !== "print" ? '<span class="spin">⏳</span>' : "⋯ 더보기"}</button></div></div>`).join("")}</div>`
       : `<div class="msg" style="padding:30px 10px">${PC.arch ? "폰에서 고친 파일이 아직 없어요." : "찾는 파일이 없어요.<br>다른 낱말로 찾아보세요."}</div>`);
   } else if (PC.msg) list = `<div class="pinfo" style="color:var(--danger);white-space:pre-line">${esc(PC.msg)}</div>`;
@@ -1013,7 +1037,7 @@ document.addEventListener("click", e => {
   else if (a === "print" && f) pcPrint(f);
   else if (a === "open" && f) pcOpen(f);
   else if (a === "more" && f) pcMore(f);
-  else if (a === "xlopen" && f) (f.t === "excel" ? xlOpen(f) : dvOpen(f));
+  else if (a === "xlopen" && f) (f.t === "excel" ? xlOpen(f) : f.t === "pdf" ? peOpen(f) : dvOpen(f));
   else if (a === "pv" && f) pvOpen({ f, prog: f.t === "ppt" ? "파워포인트" : "", onPrint: () => pcPrint(f) });
 });
 
@@ -1700,6 +1724,7 @@ async function imgPick(id) {
     });
   if (!r) return;
   if (r.undo) XL.imgs.delete(id); else if (r.made) XL.imgs.set(id, r.made);
+  if (XL.mode === "pdf") return;
   const sc = $("#xl .xb"), sx = sc ? sc.scrollLeft : 0, sy = sc ? sc.scrollTop : 0;
   XL.mode === "xl" ? xlShow() : dvShow();
   const nb = $("#xl .xb"); if (nb) { nb.scrollLeft = sx; nb.scrollTop = sy; }
@@ -1851,7 +1876,7 @@ async function pvOpen(o) {
   const gen = ++PV.gen, el = PV.el = document.createElement("div"); el.id = "pv";
   const sh = xlMode ? XL.data.sheets[XL.si] : null;
   el.innerHTML = `<div class="xh"><button data-p="close" aria-label="닫기">←</button><div class="xt">👁 ${esc(f.n)}${sh && XL.data.sheets.length > 1 ? ` · ${esc(sh.name)}` : ""}</div><button class="pr" data-p="print">🖨 인쇄</button></div>
-    <div class="pb"><div class="pw">⏳ ${prog ? `PC ${prog}에서 화면을 만드는 중…` : "PC에서 파일을 가져오는 중…"}<br><small>${edits.length + nImg ? `고친 곳 ${edits.length + nImg}개를 넣어서 ` : ""}${prog ? "인쇄될 모습 그대로 PDF로 만들어요 (20초쯤)" : ""}<br>원본 파일은 바뀌지 않아요</small></div></div>`;
+    <div class="pb"><div class="pw">⏳ ${o && o.bytes ? "고친 PDF를 그리는 중…" : prog ? `PC ${prog}에서 화면을 만드는 중…` : "PC에서 파일을 가져오는 중…"}<br><small>${edits.length + nImg ? `고친 곳 ${edits.length + nImg}개를 넣어서 ` : ""}${prog ? "인쇄될 모습 그대로 PDF로 만들어요 (20초쯤)" : ""}<br>원본 파일은 바뀌지 않아요</small></div></div>`;
   document.body.appendChild(el);
   el.addEventListener("click", e => {
     const b = e.target.closest("[data-p]"); if (!b) return;
@@ -1863,19 +1888,17 @@ async function pvOpen(o) {
   const lib = loadPdfJs().catch(e => e);
   let imgs = [];
   try { if (nImg) imgs = await upImgs(); } catch (e) { const pw = $("#pv .pw"); if (pw) pw.textContent = "⚠ 그림을 올리지 못했어요"; return; }
-  const r = await sendCmd({ type: "preview", path: f.p, edits, imgs, sheet: sh ? sh.name : "", scope: "sheet" },
+  const r = o && o.bytes ? { state: "done", local: o.bytes } : await sendCmd({ type: "preview", path: f.p, edits, imgs, sheet: sh ? sh.name : "", scope: "sheet" },
     { wait: 60000, onWork: () => {} });
   if (gen !== PV.gen) return;                  // 그사이 닫음
   const fail = m => { const pw = $("#pv .pw"); if (pw) pw.innerHTML = `⚠ ${esc(m)}<br><small>그래도 🖨 인쇄는 할 수 있어요</small>`; };
   if (r.state !== "done") return fail(r.state === "timeout" ? "PC가 응답하지 않아요" : /모르는 요청/.test(r.msg || "")
     ? "회사 PC 체크리스트가 예전 버전이에요. PC에서 체크리스트를 껐다 켜면 새 버전으로 바뀌어요." : (r.msg || "미리보기를 만들지 못했어요"));
   try {
-    const b64 = await fetchBlobText(r.res.blob, r.res.parts);
-    const bin = atob(b64), bytes = new Uint8Array(bin.length);
-    for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+    const bytes = r.local || b64Bytes(await fetchBlobText(r.res.blob, r.res.parts));
     const pdfjs = await lib; if (pdfjs instanceof Error) throw pdfjs;
     if (gen !== PV.gen) return;
-    PV.doc = await pdfjs.getDocument({ data: bytes }).promise;
+    PV.doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
     if (gen !== PV.gen) return;
     PV.zoom = 1;
     el.querySelector(".pb").innerHTML = "";
@@ -1905,6 +1928,299 @@ function pvZoom(d) {
   if (steps[i] === PV.zoom) return;
   PV.zoom = steps[i]; const z = $("#pvz"); if (z) z.textContent = Math.round(PV.zoom * 100) + "%";
   pvRender(PV.gen);
+}
+
+
+/* ===== 📕 PDF 고치기: 폰에서 글자 고치기·넣기·그림 바꾸기 → 폰이 새 PDF를 만들어 PC 보관함에 저장 · 단면 인쇄 ===== */
+function b64Bytes(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k); return u; }
+function bytesB64(u) { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+function loadScript(src) {
+  return new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = src; sc.onload = ok; sc.onerror = () => no(new Error("도구를 받지 못했어요 (인터넷 확인)")); document.head.appendChild(sc); });
+}
+let pdfLibW = null, peFontP = null;
+function loadPdfLib() {
+  if (!pdfLibW) pdfLibW = Promise.all([loadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"),
+    loadScript("https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js")]).then(() => window.PDFLib).catch(e => { pdfLibW = null; throw e; });
+  return pdfLibW;
+}
+function loadKoFont() {                      // 한글 글꼴 (프리텐다드, 처음 한 번만 받음)
+  if (!peFontP) peFontP = fetch("https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/public/static/alternative/Pretendard-Regular.ttf")
+    .then(r => { if (!r.ok) throw new Error("글꼴을 받지 못했어요"); return r.arrayBuffer(); }).catch(e => { peFontP = null; throw e; });
+  return peFontP;
+}
+const PE = { f: null, bytes: null, doc: null, pages: [], edits: new Map(), adds: [], imgs: new Map(), mode: "edit", zoom: 1, nav: null, gen: 0 };
+const peN = () => PE.edits.size + PE.adds.length + PE.imgs.size;
+const mmul = (m, n) => [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3],
+  m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]];
+async function peAnalyze(page, n) {          // 쪽 안의 글자 줄과 그림 자리 찾기 (PDF 좌표)
+  const lines = [], imgs = [];
+  try {
+    const tc = await page.getTextContent();
+    const its = [];
+    for (const it of tc.items) {
+      if (!it.str || !it.transform) continue;
+      const t = it.transform, size = Math.hypot(t[2], t[3]) || Math.hypot(t[0], t[1]);
+      if (!size || Math.abs(t[1]) > size * 0.05) continue;      // 기울어진 글자는 건너뜀
+      its.push({ x: t[4], y: t[5], w: it.width || size * it.str.length * 0.5, size, t: it.str });
+    }
+    its.sort((a, b) => b.y - a.y || a.x - b.x);
+    for (const it of its) {
+      const L = lines.find(l => Math.abs(l.y - it.y) < l.size * 0.35 && it.x - (l.x + l.w) < l.size * 1.2 && it.x - (l.x + l.w) > -l.size * 0.5 && Math.abs(l.size - it.size) < l.size * 0.25);
+      if (L) { const gap = it.x - (L.x + L.w); L.t += (gap > L.size * 0.25 && !/\s$/.test(L.t) && !/^\s/.test(it.t) ? " " : "") + it.t; L.w = Math.max(L.w, it.x + it.w - L.x); }
+      else if (it.t.trim()) lines.push({ ...it });
+    }
+    lines.forEach((l, k) => { l.id = `p${n}t${k}`; l.pg = n; l.t = l.t.replace(/\s+$/, ""); });
+  } catch (e) { console.warn(e); }
+  try {
+    const ops = await page.getOperatorList(), O = window.pdfjsLib.OPS;
+    let ctm = [1, 0, 0, 1, 0, 0]; const st = [];
+    const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageXObjectRepeat, O.paintJpegXObject].filter(v => v !== undefined));
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i], a = ops.argsArray[i];
+      if (fn === O.save) st.push(ctm.slice());
+      else if (fn === O.restore) ctm = st.pop() || ctm;
+      else if (fn === O.transform) ctm = mmul(a, ctm);
+      else if (fn === O.paintFormXObjectBegin) { st.push(ctm.slice()); if (a && a[0] && a[0].length === 6) ctm = mmul(a[0], ctm); }
+      else if (fn === O.paintFormXObjectEnd) ctm = st.pop() || ctm;
+      else if (IMG.has(fn)) {
+        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => [ctm[0] * u + ctm[2] * v + ctm[4], ctm[1] * u + ctm[3] * v + ctm[5]]);
+        const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+        const im = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+        if (im.w > 15 && im.h > 15) { im.id = `p${n}i${imgs.length}`; im.pg = n; imgs.push(im); }
+      }
+    }
+  } catch (e) { console.warn(e); }
+  return { lines, imgs };
+}
+async function peOpen(f) {
+  PE.nav = navOpen(() => peClose(true));
+  const gen = ++PE.gen;
+  Object.assign(PE, { f, bytes: null, doc: null, pages: [], edits: new Map(), adds: [], imgs: new Map(), mode: "edit", zoom: 1 });
+  const el = document.createElement("div"); el.id = "pe"; el.className = "edit"; document.body.appendChild(el);
+  el.innerHTML = `<div class="xh"><button data-e="close" aria-label="닫기">←</button><div class="xt">📕 ${esc(f.n)}</div><button data-e="pv">👁 미리보기</button><button class="pr" data-e="print">🖨 인쇄</button></div>
+    <div class="ps"><button data-e="m-edit" class="on">✏️ 고치기</button><button data-e="m-add">➕ 글자 넣기</button><span id="pecnt">글자·그림을 누르면 고쳐요</span></div>
+    <div class="pb"><div class="pw">⏳ PC에서 PDF를 가져오는 중…</div></div>
+    <div class="pz"><button data-e="zout">−</button><span id="pez">100%</span><button data-e="zin">＋</button></div>`;
+  el.addEventListener("click", peClick);
+  const lib = loadPdfJs().catch(e => e);
+  loadPdfLib().catch(() => {}); loadKoFont().catch(() => {});         // 미리 받아 두기
+  const r = await sendCmd({ type: "preview", path: f.p, edits: [], imgs: [] }, { wait: 60000, onWork: () => {} });
+  if (gen !== PE.gen) return;
+  const fail = m => { const pw = $("#pe .pw"); if (pw) pw.innerHTML = `⚠ ${esc(m)}`; };
+  if (r.state !== "done") return fail(r.state === "timeout" ? "PC가 응답하지 않아요" : /모르는 요청/.test(r.msg || "") ? "회사 PC 체크리스트를 껐다 켜서 새 버전으로 바꿔 주세요." : (r.msg || "PDF를 받지 못했어요"));
+  try {
+    PE.bytes = b64Bytes(await fetchBlobText(r.res.blob, r.res.parts));
+    const pdfjs = await lib; if (pdfjs instanceof Error) throw pdfjs;
+    PE.doc = await pdfjs.getDocument({ data: PE.bytes.slice() }).promise;
+    if (gen !== PE.gen) return;
+    $("#pe .pw").textContent = "⏳ 글자·그림 자리를 찾는 중…";
+    for (let n = 0; n < PE.doc.numPages; n++) {
+      const page = await PE.doc.getPage(n + 1), vp = page.getViewport({ scale: 1 });
+      PE.pages.push({ page, vp, ...(await peAnalyze(page, n)) });
+      if (gen !== PE.gen) return;
+    }
+    $("#pe .xt").insertAdjacentText("beforeend", ` (${PE.doc.numPages}쪽)`);
+    await peRender(gen);
+  } catch (e) { if (gen === PE.gen) fail("PDF를 열지 못했어요: " + (e.message || e)); }
+}
+async function peRender(gen) {
+  const pb = $("#pe .pb"); if (!pb || !PE.pages.length) return;
+  const keep = pb.scrollHeight ? pb.scrollTop / pb.scrollHeight : 0;
+  pb.innerHTML = "";
+  const W = (pb.clientWidth - 16) * PE.zoom, dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  for (let n = 0; n < PE.pages.length; n++) {
+    const P = PE.pages[n], s = W / P.vp.width, vp = P.page.getViewport({ scale: s }), H = vp.height;
+    const box = document.createElement("div"); box.className = "pg"; box.dataset.pg = n; box.style.width = W + "px"; box.style.height = H + "px";
+    const cv = document.createElement("canvas"); cv.width = Math.floor(W * dpr); cv.height = Math.floor(H * dpr);
+    box.appendChild(cv); const ov = document.createElement("div"); ov.className = "po"; box.appendChild(ov);
+    pb.appendChild(box);
+    P.s = s; P.vps = vp;
+    peOverlay(n);
+    await P.page.render({ canvasContext: cv.getContext("2d"), viewport: P.page.getViewport({ scale: s * dpr }) }).promise;
+    if (gen !== PE.gen) return;
+    if (n === 0 && keep) pb.scrollTop = keep * pb.scrollHeight;
+  }
+}
+function peRect(P, x1, y1, x2, y2) {           // PDF 좌표 사각형 → 화면 위치
+  const a = P.vps.convertToViewportPoint(x1, y1), b = P.vps.convertToViewportPoint(x2, y2);
+  return `left:${Math.min(a[0], b[0]).toFixed(1)}px;top:${Math.min(a[1], b[1]).toFixed(1)}px;width:${Math.abs(b[0] - a[0]).toFixed(1)}px;height:${Math.abs(b[1] - a[1]).toFixed(1)}px;`;
+}
+function peOverlay(n) {
+  const P = PE.pages[n], ov = document.querySelector(`#pe .pg[data-pg="${n}"] .po`); if (!ov) return;
+  let h = "";
+  for (const im of P.imgs) {
+    const nw = PE.imgs.get(im.id);
+    h += `<div class="pi${nw ? " ed" : ""}" data-pi="${im.id}" style="${peRect(P, im.x, im.y, im.x + im.w, im.y + im.h)}">${nw ? `<img src="${nw.url}" alt="">` : ""}</div>`;
+  }
+  for (const l of P.lines) {
+    const e = PE.edits.get(l.id), fs = (l.size * P.s).toFixed(1);
+    h += `<div class="pt${e ? " ed" : ""}" data-pt="${l.id}" style="${peRect(P, l.x - 1, l.y - l.size * 0.28, l.x + l.w + 1, l.y + l.size * 0.97)}${e ? `font-size:${fs}px` : ""}">${e ? esc(e.v) : ""}</div>`;
+  }
+  PE.adds.forEach((a, k) => { if (a.pg !== n) return;
+    const p = P.vps.convertToViewportPoint(a.x, a.y + a.size * 0.97);
+    h += `<div class="pa" data-pa="${k}" style="left:${p[0].toFixed(1)}px;top:${p[1].toFixed(1)}px;font-size:${(a.size * P.s).toFixed(1)}px">${esc(a.v)}</div>`; });
+  ov.innerHTML = h;
+  const c = $("#pecnt"); if (c) c.innerHTML = peN() ? `고친 곳 <b>${peN()}개</b>` : PE.mode === "add" ? "글자 넣을 곳을 누르세요" : "글자·그림을 누르면 고쳐요";
+}
+const peLine = id => { for (const P of PE.pages) { const l = P.lines.find(x => x.id === id); if (l) return l; } return null; };
+const peImg = id => { for (const P of PE.pages) { const l = P.imgs.find(x => x.id === id); if (l) return l; } return null; };
+async function peText(title, v, withSize, size, canDel) {
+  return modal(`<h3>${title}</h3>
+    <textarea id="pev" rows="3" style="width:100%;font-size:17px">${esc(v)}</textarea>
+    ${withSize ? `<label>글자 크기</label><div class="cnt"><button data-d="-1">−</button><b id="pes">${size}</b><button data-d="1">＋</button></div>` : ""}
+    <div class="row">${canDel ? `<button class="btn" data-del>${canDel}</button>` : ""}<button class="btn" data-x>취소</button><button class="btn pri1" data-ok>확인</button></div>`,
+    (el, close) => {
+      let sz = size; const t = $("#pev", el); setTimeout(() => { t.focus(); t.select(); }, 60);
+      el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { sz = Math.max(6, Math.min(40, sz + +b.dataset.d)); $("#pes", el).textContent = sz; });
+      $("[data-x]", el).onclick = () => close(null);
+      const d = $("[data-del]", el); if (d) d.onclick = () => close({ del: true });
+      $("[data-ok]", el).onclick = () => close({ v: t.value.replace(/\r/g, ""), size: sz });
+    });
+}
+async function peClick(e) {
+  const b = e.target.closest("[data-e]");
+  if (b) {
+    const a = b.dataset.e;
+    if (a === "close") return peClose();
+    if (a === "m-edit" || a === "m-add") { PE.mode = a.slice(2); $("#pe").className = PE.mode;
+      document.querySelectorAll("#pe [data-e^=m-]").forEach(x => x.classList.toggle("on", x.dataset.e === a)); return PE.pages.forEach((_, n) => peOverlay(n)); }
+    if (a === "zin" || a === "zout") { const st = [1, 1.5, 2, 3], i = Math.max(0, Math.min(st.length - 1, st.indexOf(PE.zoom) + (a === "zin" ? 1 : -1)));
+      if (st[i] !== PE.zoom) { PE.zoom = st[i]; $("#pez").textContent = PE.zoom * 100 + "%"; peRender(PE.gen); } return; }
+    if (a === "pv") return pePreview();
+    if (a === "print") return pePrint();
+    return;
+  }
+  if (!PE.pages.length) return;
+  const pa = e.target.closest("[data-pa]");
+  if (pa) {
+    const k = +pa.dataset.pa, it = PE.adds[k];
+    const r = await peText("➕ 넣은 글자 고치기", it.v, true, it.size, "지우기");
+    if (!r) return; if (r.del || !r.v.trim()) PE.adds.splice(k, 1); else Object.assign(it, { v: r.v, size: r.size });
+    return peOverlay(it.pg);
+  }
+  const pg = e.target.closest("#pe .pg");
+  if (PE.mode === "add" && pg) {
+    const n = +pg.dataset.pg, P = PE.pages[n], rc = pg.getBoundingClientRect();
+    const [x, y] = P.vps.convertToPdfPoint(e.clientX - rc.left, e.clientY - rc.top);
+    const r = await peText("➕ 글자 넣기", "", true, 10);
+    if (!r || !r.v.trim()) return;
+    PE.adds.push({ pg: n, x, y: y - r.size * 0.97, size: r.size, v: r.v });
+    return peOverlay(n);
+  }
+  const pt = e.target.closest("[data-pt]");
+  if (pt) {
+    const l = peLine(pt.dataset.pt), cur = PE.edits.get(l.id);
+    const r = await peText("✏️ 글자 고치기", cur ? cur.v : l.t, false, 0, cur ? "원래대로" : "");
+    if (!r) return;
+    if (r.del || r.v === l.t) PE.edits.delete(l.id); else PE.edits.set(l.id, { ...l, v: r.v });
+    return peOverlay(l.pg);
+  }
+  const pi = e.target.closest("[data-pi]");
+  if (pi) {
+    const im = peImg(pi.dataset.pi);
+    XL.imgInfo = new Map([[im.id, { id: im.id, th: "", ar: im.w / im.h }]]); XL.imgs = PE.imgs; XL.mode = "pdf";
+    await imgPick(im.id);
+    return peOverlay(im.pg);
+  }
+}
+async function peBuild(sel) {                // 고친 내용을 넣은 새 PDF (sel: 뽑을 쪽 번호들, 0부터)
+  const { PDFDocument, rgb } = await loadPdfLib();
+  const doc = await PDFDocument.load(PE.bytes, { ignoreEncryption: true });
+  let font = null;
+  if (PE.edits.size || PE.adds.length) { doc.registerFontkit(window.fontkit); font = await doc.embedFont(await loadKoFont(), { subset: false }); }   // 글자 일부만 넣으면 한글이 안 보이는 문제가 있어 통째로
+  const pages = doc.getPages(), white = rgb(1, 1, 1), black = rgb(0, 0, 0);
+  const lines = (p, v, x, y, size) => v.split("\n").forEach((ln, k) => { if (ln) p.drawText(ln, { x, y: y - k * size * 1.2, size, font, color: black }); });
+  for (const e of PE.edits.values()) {
+    const p = pages[e.pg];
+    p.drawRectangle({ x: e.x - 1, y: e.y - e.size * 0.28, width: e.w + 2, height: e.size * 1.25, color: white });
+    lines(p, e.v, e.x, e.y, e.size);
+  }
+  for (const [id, v] of PE.imgs) {
+    const im = peImg(id); if (!im) continue;
+    const p = pages[im.pg], jpg = await doc.embedJpg(b64Bytes(v.b64));
+    p.drawRectangle({ x: im.x, y: im.y, width: im.w, height: im.h, color: white });
+    p.drawImage(jpg, { x: im.x, y: im.y, width: im.w, height: im.h });
+  }
+  for (const a of PE.adds) lines(pages[a.pg], a.v, a.x, a.y, a.size);
+  if (sel && sel.length) {
+    const out = await PDFDocument.create(), cp = await out.copyPages(doc, sel);
+    cp.forEach(p => out.addPage(p));
+    return out.save();
+  }
+  return doc.save();
+}
+async function pePreview() {
+  if (!PE.pages.length) return;
+  toast("고친 PDF를 만드는 중…");
+  try { const bytes = await peBuild(); pvOpen({ f: PE.f, bytes, prog: "", onPrint: () => pePrint() }); }
+  catch (e) { confirmBox("⚠ PDF를 만들지 못했어요: " + (e.message || e), "확인"); }
+}
+function peCurPage() {
+  const pb = $("#pe .pb"); if (!pb) return 1;
+  let pg = 1; for (const d of document.querySelectorAll("#pe .pg")) { if (d.offsetTop - pb.scrollTop <= 120) pg = +d.dataset.pg + 1; else break; }
+  return pg;
+}
+function pageSel(spec, total) {              // "1,3,5-7" → [0,2,4,5,6]
+  if (!spec) return null;
+  const out = [];
+  for (const part of spec.split(",")) {
+    const m = part.match(/^(\d+)(?:-(\d+))?$/); if (!m) continue;
+    let a = +m[1], b = m[2] ? +m[2] : a; if (a > b) [a, b] = [b, a];
+    for (let k = Math.max(1, a); k <= Math.min(total, b); k++) out.push(k - 1);
+  }
+  return out;
+}
+async function pePrint() {
+  if (!PE.pages.length) return;
+  const info = PC.info || {}, printers = info.printers || [], cur = peCurPage();
+  const opt = await modal(`<h3>🖨 PC로 PDF 인쇄</h3>
+    <div class="pfn">${esc(PE.f.n)}<br><small style="font-weight:500">${peN() ? `고친 곳 ${peN()}개 반영` : "고친 곳 없음 (원본 그대로)"} · 단면</small></div>
+    ${rangeHtml(cur)}
+    <label>매수</label>
+    <div class="cnt"><button data-d="-1">−</button><b id="pcn">1</b><button data-d="1">＋</button></div>
+    <label>프린터</label>
+    <select id="ppr">${printers.length ? printers.map(p => `<option value="${esc(p)}" ${p === info.def ? "selected" : ""}>${esc(p)}${p === info.def ? " (기본)" : ""}</option>`).join("")
+      : `<option value="">PC 기본 프린터</option>`}</select>
+    <div class="pinfo">고친 PDF는 회사 PC의 📁 폰 수정본에 30일 보관돼요</div>
+    <div class="row"><button class="btn" data-x>취소</button><button class="btn pri1" data-ok>인쇄</button></div>`,
+    (el, close) => {
+      let n = 1;
+      el.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { n = Math.max(1, Math.min(20, n + +b.dataset.d)); $("#pcn", el).textContent = n; });
+      $("[data-x]", el).onclick = () => close(null);
+      rangeWire(el);
+      $("[data-ok]", el).onclick = () => { const pages = rangeRead(el, cur); if (pages === null) return; close({ copies: n, printer: $("#ppr", el).value, pages }); };
+    });
+  if (!opt) return;
+  const btn = $('#pe [data-e="print"]'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin">⏳</span> 보내는 중'; }
+  const reset = () => { if (btn) { btn.disabled = false; btn.textContent = "🖨 인쇄"; } };
+  let up;
+  try {
+    toast("고친 PDF를 만드는 중…");
+    const sel = pageSel(opt.pages, PE.pages.length);
+    if (sel && !sel.length) { reset(); return confirmBox("⚠ 그런 쪽이 없어요", "확인"); }
+    const b64 = bytesB64(await peBuild(sel));
+    const blob = "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), parts = [];
+    for (let i = 0; i < b64.length; i += CHUNK) parts.push(b64.slice(i, i + CHUNK));
+    toast("PC로 보내는 중…");
+    await Promise.all(parts.map((p, k) => DB.putBlob(`${blob}-${k}`, p)));
+    up = { blob, parts: parts.length };
+  } catch (e) { reset(); return confirmBox("⚠ PDF를 만들거나 보내지 못했어요: " + (e.code || e.message || e), "확인"); }
+  const r = await sendCmd({ type: "pdfput", name: PE.f.n, ...up, print: true, copies: opt.copies, printer: opt.printer === info.def ? "" : opt.printer },
+    { wait: 60000, onWork: m => toast(m || "PC에서 인쇄하는 중…") });
+  reset();
+  if (r.state === "done") { PE.edits = new Map(); PE.adds = []; PE.imgs = new Map(); peClose(); await confirmBox(r.msg || "다 됐어요", "확인"); pcRefresh(); }
+  else if (r.state === "timeout") toast("PC가 응답하지 않아요");
+  else confirmBox("⚠ " + (/모르는 요청/.test(r.msg || "") ? "회사 PC 체크리스트를 껐다 켜서 새 버전으로 바꿔 주세요." : (r.msg || "인쇄하지 못했어요")), "확인");
+}
+async function peClose(fromBack) {
+  if (!$("#pe")) return;
+  if (peN() && !(await confirmBox(`고친 곳 ${peN()}개가 사라져요.\n닫을까요?`, "닫기", true))) {
+    if (fromBack) PE.nav = navOpen(() => peClose(true));
+    return;
+  }
+  PE.gen++; const el = $("#pe"); if (el) el.remove();
+  if (PE.doc) { try { PE.doc.destroy(); } catch {} PE.doc = null; }
+  if (!fromBack) navDone(PE.nav); PE.nav = null;
 }
 
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "pq") { e.preventDefault(); e.target.blur(); pcSearch(); } });
