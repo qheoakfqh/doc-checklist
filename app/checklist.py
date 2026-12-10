@@ -6137,7 +6137,7 @@ class SettingsWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         self.withdraw()
-        self.title("설정 - 체크리스트 관리")
+        self.title(f"설정 - 체크리스트 관리 (버전 {VERSION})")
         self.configure(bg=BG)
         self.minsize(620, 420)
         # 메모 창이 '항상 위'일 때만 설정 창도 항상 위로
@@ -6191,7 +6191,7 @@ class SettingsWindow(tk.Toplevel):
         foot = tk.Frame(self, bg=BG)
         foot.pack(side="bottom", fill="x", padx=16, pady=(0, 12))
         make_btn(foot, "닫기", self.close, "primary").pack(side="right")
-        tk.Label(foot, text="변경 내용은 자동 저장됩니다", bg=BG, fg=MUTED,
+        tk.Label(foot, text=f"버전 {VERSION}  ·  변경 내용은 자동 저장됩니다", bg=BG, fg=MUTED,
                  font=(FONT, 9)).pack(side="left")
         if IS_WIN:
             self.auto_var = tk.BooleanVar(value=self.app.autostart_on())
@@ -6676,7 +6676,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.3"
+VERSION = "4.4"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
