@@ -1355,6 +1355,84 @@ def set_default_printer(name):
     return bool(ws.SetDefaultPrinterW(name))
 
 
+def _set_duplex(printer, mode):
+    """이 PC 사용자 인쇄 기본 설정의 양면 값 바꾸기 (1=단면) → 바꾸기 전 값, 못 바꾸면 None
+    관리자 권한 없이 되는 '내 인쇄 기본 설정'(PRINTER_INFO_9)만 바꿈"""
+    import ctypes
+    import struct
+    from ctypes import wintypes
+    ws = ctypes.WinDLL("winspool.drv")
+    ws.OpenPrinterW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p]
+    ws.DocumentPropertiesW.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.LPCWSTR,
+                                       ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD]
+    ws.DocumentPropertiesW.restype = ctypes.c_long
+    ws.SetPrinterW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    h = wintypes.HANDLE()
+    if not ws.OpenPrinterW(printer, ctypes.byref(h), None):
+        return None
+    try:
+        size = ws.DocumentPropertiesW(None, h, printer, None, None, 0)
+        if size <= 0:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if ws.DocumentPropertiesW(None, h, printer, buf, None, 2) < 0:        # DM_OUT_BUFFER
+            return None
+        old = struct.unpack_from("<h", buf, 94)[0]                           # dmDuplex
+        fields = struct.unpack_from("<I", buf, 72)[0]
+        if old == mode and fields & 0x1000:
+            return old
+        struct.pack_into("<h", buf, 94, mode)
+        struct.pack_into("<I", buf, 72, fields | 0x1000)                     # DM_DUPLEX
+        if ws.DocumentPropertiesW(None, h, printer, buf, buf, 2 | 8) < 0:   # 드라이버에 맞게 다듬기
+            return None
+        info9 = ctypes.c_void_p(ctypes.addressof(buf))                       # PRINTER_INFO_9 {pDevMode}
+        if not ws.SetPrinterW(h, 9, ctypes.byref(info9), 0):
+            return None
+        return old if old in (1, 2, 3) else 1
+    except Exception:
+        log_error(traceback.format_exc())
+        return None
+    finally:
+        ws.ClosePrinter(h)
+
+
+_SIMPLEX = {"n": 0, "saved": {}, "lock": threading.Lock()}
+
+
+class one_sided:
+    """인쇄하는 동안만 무조건 단면 인쇄 · 끝나고 hold초 뒤 원래 설정으로 (여러 인쇄가 겹치면 마지막에)"""
+
+    def __init__(self, printer, hold=5):
+        self.printer, self.hold = printer, hold
+
+    def __enter__(self):
+        if not IS_WIN or not self.printer:
+            return self
+        with _SIMPLEX["lock"]:
+            _SIMPLEX["n"] += 1
+            if self.printer not in _SIMPLEX["saved"]:
+                old = _set_duplex(self.printer, 1)
+                if old is not None:
+                    _SIMPLEX["saved"][self.printer] = old
+        return self
+
+    def __exit__(self, *a):
+        if not IS_WIN or not self.printer:
+            return False
+
+        def end():
+            with _SIMPLEX["lock"]:
+                _SIMPLEX["n"] -= 1
+                if _SIMPLEX["n"] <= 0:
+                    _SIMPLEX["n"] = 0
+                    for p_, old in _SIMPLEX["saved"].items():
+                        if old != 1:
+                            _set_duplex(p_, old)
+                    _SIMPLEX["saved"].clear()
+        threading.Timer(self.hold, end).start()   # 프로그램이 설정을 읽어 갈 시간을 줌
+        return False
+
+
 def has_verb(ext, verb):
     """이 파일 종류에 '인쇄' 같은 명령을 해 주는 프로그램이 깔려 있는지"""
     import ctypes
@@ -1394,6 +1472,7 @@ def print_file(path, printer, copies, done):
         return done(False, f"'{printer}' 프린터를 PC에서 찾을 수 없어요")
     with PRINT_LOCK:
         if ext in IMAGE_EXT:                      # 사진: 그림판으로 조용히 인쇄
+            one_sided(target, hold=30 + 4 * copies).__enter__().__exit__()
             for k in range(copies):
                 try:
                     subprocess.Popen(["mspaint", "/pt", path, target],
@@ -1401,7 +1480,7 @@ def print_file(path, printer, copies, done):
                 except OSError as e:
                     return done(False, f"그림판으로 인쇄하지 못했어요 ({e})")
                 time.sleep(4 if k < copies - 1 else 0)
-            return done(True, f"🖨 인쇄 보냈어요 · {target} · {copies}부")
+            return done(True, f"🖨 인쇄 보냈어요 · {target} · {copies}부 · 단면")
         use_to = target != default and has_verb(ext, "printto")
         swap = target != default and not use_to   # 프린터 지정을 못 하는 프로그램 → 잠깐 기본 프린터를 바꿈
         if not use_to and not has_verb(ext, "print"):
@@ -1409,6 +1488,7 @@ def print_file(path, printer, copies, done):
         if swap and not set_default_printer(target):
             return done(False, f"'{target}' 프린터로 바꾸지 못했어요")
         try:
+            dup = one_sided(target, hold=60).__enter__()
             for k in range(copies):
                 r = (shell_exec("printto", path, f'"{target}"') if use_to
                      else shell_exec("print", path))
@@ -1416,10 +1496,11 @@ def print_file(path, printer, copies, done):
                     return done(False, f"인쇄 명령을 보내지 못했어요 (오류 {r})")
                 if k < copies - 1:
                     time.sleep(6)               # 프로그램이 앞 장을 보내는 동안 기다림
-            done(True, f"🖨 인쇄 보냈어요 · {target} · {copies}부")
+            done(True, f"🖨 인쇄 보냈어요 · {target} · {copies}부 · 단면")
             if swap:
                 time.sleep(40)                  # 프로그램이 인쇄를 다 넘길 때까지 기다렸다가
         finally:
+            dup.__exit__()
             if swap:
                 set_default_printer(default)    # 기본 프린터 원래대로
 
@@ -1504,6 +1585,7 @@ def print_html(html, printer, copies, done):
         swap = target != default
         if swap and not set_default_printer(target):
             return done(False, f"'{target}' 프린터로 바꾸지 못했어요")
+        dup = one_sided(target, hold=20).__enter__()
         try:
             import pathlib
             p = subprocess.Popen([br, "--kiosk-printing", f"--user-data-dir={prof}", "--no-first-run",
@@ -1515,10 +1597,11 @@ def print_html(html, printer, copies, done):
             except subprocess.TimeoutExpired:
                 subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
                                creationflags=NO_WINDOW, capture_output=True)
-            done(True, f"🖨 사무실에서 인쇄했어요 · {target} · {copies}부")
+            done(True, f"🖨 사무실에서 인쇄했어요 · {target} · {copies}부 · 단면")
             if swap:
                 time.sleep(15)
         finally:
+            dup.__exit__()
             if swap:
                 set_default_printer(default)
 
@@ -1690,7 +1773,8 @@ class RemoteJobs:
                         if swap and not set_default_printer(printer):
                             return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
                         try:
-                            ok, err = doc_apply(path, new_path, edits, want_print, copies, pages, imgs=imgs)
+                            with one_sided(target if want_print else None):
+                                ok, err = doc_apply(path, new_path, edits, want_print, copies, pages, imgs=imgs)
                         finally:
                             if swap:
                                 set_default_printer(default)
@@ -1698,7 +1782,7 @@ class RemoteJobs:
                         return self.reply(i, "error", f"{prog}에서 고치지 못했어요.\n({err})")
                     msg = f"💾 PC 보관함에 저장했어요 ({ARCHIVE_DAYS}일 뒤 자동 삭제): {new_name}"
                     if want_print:
-                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부" + (f" · {pages}쪽" if pages else "")
+                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부 · 단면" + (f" · {pages}쪽" if pages else "")
                     self.reply(i, "done", msg)
                 except Exception as e:
                     log_error(traceback.format_exc())
@@ -1850,9 +1934,10 @@ class RemoteJobs:
                             return self.reply(i, "error", f"'{printer}' 프린터로 바꾸지 못했어요")
                         try:
                             src, xtmp = xl_img_src(path, imgs)
-                            ok, err = xl_job({"src": src, "dst": new_path, "fmt": XL_FMT[ext], "edits": edits,
-                                              "print": want_print, "copies": copies, "scope": scope, "sheet": sheet,
-                                              "segs": segs or []})
+                            with one_sided(target if want_print else None):
+                                ok, err = xl_job({"src": src, "dst": new_path, "fmt": XL_FMT[ext], "edits": edits,
+                                                  "print": want_print, "copies": copies, "scope": scope, "sheet": sheet,
+                                                  "segs": segs or []})
                         finally:
                             if swap:
                                 set_default_printer(default)
@@ -1860,7 +1945,7 @@ class RemoteJobs:
                         return self.reply(i, "error", f"엑셀에서 고치지 못했어요.\n({err})")
                     msg = f"💾 PC 보관함에 저장했어요 ({ARCHIVE_DAYS}일 뒤 자동 삭제): {new_name}"
                     if want_print:
-                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부" + (f" · {pages}쪽" if pages else "")
+                        msg += f"\n🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부 · 단면" + (f" · {pages}쪽" if pages else "")
                     self.reply(i, "done", msg)
                 except Exception as e:
                     log_error(traceback.format_exc())
@@ -1973,15 +2058,16 @@ class RemoteJobs:
                     if swap and not set_default_printer(printer):
                         return done(False, f"'{printer}' 프린터로 바꾸지 못했어요")
                     try:
-                        if ext in XL_FMT:
-                            ok, err = xl_job({"src": path, "dst": "", "fmt": XL_FMT[ext], "edits": [], "print": True,
-                                              "copies": copies, "scope": "all", "sheet": "", "segs": segs})
-                        else:
-                            ok, err = doc_apply(path, None, [], True, copies, pages)
+                        with one_sided(target):
+                            if ext in XL_FMT:
+                                ok, err = xl_job({"src": path, "dst": "", "fmt": XL_FMT[ext], "edits": [], "print": True,
+                                                  "copies": copies, "scope": "all", "sheet": "", "segs": segs})
+                            else:
+                                ok, err = doc_apply(path, None, [], True, copies, pages)
                     finally:
                         if swap:
                             set_default_printer(default)
-                done(ok, f"🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부 · {pages}쪽" if ok
+                done(ok, f"🖨 인쇄 보냈어요 · {target or '기본 프린터'} · {copies}부 · 단면 · {pages}쪽" if ok
                      else f"인쇄하지 못했어요.\n({err})")
 
             def job():
@@ -6590,7 +6676,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.2"
+VERSION = "4.3"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
