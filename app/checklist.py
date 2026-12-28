@@ -195,7 +195,7 @@ EXT_TYPES = {
 # (종류, 버튼 이름, 아이콘)
 TYPE_INFO = [("all", "전체", ""), ("word", "워드", "📄"), ("excel", "엑셀", "📊"),
              ("ppt", "PPT", "📙"), ("pdf", "PDF", "📕"), ("image", "이미지", "🖼"),
-             ("hwp", "한글", "📝")]
+             ("hwp", "한글", "📝"), ("folder", "폴더", "📁")]
 TYPE_ICON = {k: ic for k, _, ic in TYPE_INFO}
 # 찾지 않을 폴더 (시스템/프로그램 폴더)
 SKIP_DIRS = {"appdata", "$recycle.bin", "system volume information", "windows",
@@ -356,6 +356,8 @@ class FileIndexer:
                             if getattr(st, "st_reparse_tag", 0) == MOUNT_POINT:
                                 continue
                             stack.append(e.path)
+                            found.append((norm(name), name, e.path, "folder", st.st_mtime,
+                                          norm(os.path.dirname(e.path))))   # 폴더도 검색되게
                             continue
                         t = EXT_TYPES.get(os.path.splitext(name)[1].lower())
                         if not t or name.startswith("~$"):  # ~$ = 열려 있는 임시 파일
@@ -372,7 +374,8 @@ class FileIndexer:
         return True
 
     def count(self):
-        return len(self.files) if self.files is not None else len(self.partial)
+        files = self.files if self.files is not None else self.partial
+        return sum(1 for f in list(files) if f[3] != "folder")
 
     def search(self, query, ftype="all"):
         """이름에 들어 있으면 먼저, 폴더 이름에 들어 있으면 그 다음 · 같은 순위는 최근 파일 먼저"""
@@ -389,7 +392,7 @@ class FileIndexer:
             counts[f[3]] = counts.get(f[3], 0) + 1
             if ftype == "all" or f[3] == ftype:
                 hits.append((score, -f[4], f))
-        hits.sort(key=lambda h: (h[0], h[1]))
+        hits.sort(key=lambda h: (h[0], h[2][3] != "folder", h[1]))   # 같은 순위면 폴더 먼저
         return [h[2] for h in hits], counts
 
 
@@ -1681,8 +1684,27 @@ class RemoteJobs:
             self._paths_src = files
         if isinstance(path, str) and in_archive(path) and os.path.isfile(path):
             return True                           # 폰에서 고쳐서 보관함에 둔 파일
-        return (isinstance(path, str) and os.path.normcase(path) in self._paths
+        if not isinstance(path, str):
+            return False
+        if os.path.normcase(path) in self._paths and os.path.isfile(path):
+            return True
+        # 폴더 안을 보다가 고른, 아직 목록에 안 들어간 새 문서
+        return (os.path.splitext(path)[1].lower() in EXT_TYPES and self.under_roots(path)
                 and os.path.isfile(path))
+
+    def under_roots(self, path):
+        """검색할 폴더 안쪽인지 (그 밖의 PC 파일은 폰에서 못 보게)"""
+        try:
+            p = os.path.normcase(os.path.abspath(path))
+        except (TypeError, ValueError):
+            return False
+        for r in self.app.search_dirs():
+            if not r:
+                continue
+            rr = os.path.normcase(os.path.abspath(r)).rstrip("\\/")
+            if p == rr or p.startswith(rr + os.sep):
+                return True
+        return False
 
     def run(self, i, d):
         typ, who = d.get("type"), d.get("by") or ""
@@ -1701,12 +1723,50 @@ class RemoteJobs:
             if not q:
                 return self.reply(i, "error", "검색어를 넣어 주세요")
             t = d.get("t") or "all"
-            hits, counts = app.indexer.search(q, t if t in EXT_TYPES.values() else "all")
+            hits, counts = app.indexer.search(q, t if t in EXT_TYPES.values() or t == "folder" else "all")
             res = [{"n": f[1], "p": f[2], "t": f[3], "m": int(f[4] * 1000),
                     "d": os.path.dirname(f[2])} for f in hits[:60]]
             return self.reply(i, "done", f"{len(hits)}개 찾음" + (" (60개까지만 보여요)" if len(hits) > 60 else ""),
                               {"items": res, "total": len(hits), "counts": counts,
                                "indexing": bool(app.indexer.running)})
+        if typ == "listdir":                         # 폴더 안 보기 (하위 폴더 + 문서)
+            path = str(d.get("path") or "")
+            if not (self.under_roots(path) and os.path.isdir(path)):
+                return self.reply(i, "error", "검색할 폴더 안에 있는 폴더만 열 수 있어요.")
+            self.reply(i, "working", "폴더를 여는 중…")
+
+            def list_job():
+                items = []
+                try:
+                    with os.scandir(path) as it:
+                        for e in it:
+                            try:
+                                name = e.name
+                                if name.startswith(("~$", ".", "$")):
+                                    continue
+                                if e.is_dir(follow_symlinks=False):
+                                    if name.lower() in SKIP_DIRS or e.is_symlink():
+                                        continue
+                                    t = "folder"
+                                else:
+                                    t = EXT_TYPES.get(os.path.splitext(name)[1].lower())
+                                    if not t:
+                                        continue
+                                st = e.stat(follow_symlinks=False)
+                                items.append({"n": name, "p": e.path, "t": t, "m": int(st.st_mtime * 1000), "d": path})
+                            except OSError:
+                                continue
+                except OSError as e:
+                    return self.reply(i, "error", f"폴더를 열지 못했어요 ({e.strerror or e})")
+                items.sort(key=lambda x: (x["t"] != "folder", x["n"].lower()))
+                nf = sum(1 for x in items if x["t"] == "folder")
+                top = any(os.path.normcase(os.path.abspath(r)).rstrip("\\/") == os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+                          for r in app.search_dirs() if r)
+                self.reply(i, "done", f"폴더 {nf}개 · 문서 {len(items) - nf}개" + (" (300개까지만 보여요)" if len(items) > 300 else ""),
+                           {"items": items[:300], "path": path, "name": os.path.basename(path.rstrip("\\/")) or path,
+                            "parent": "" if top else os.path.dirname(path.rstrip("\\/"))})
+            threading.Thread(target=list_job, daemon=True).start()
+            return
         if typ == "pdfput":                          # 폰에서 고친 PDF → 보관함에 저장 · 단면 인쇄
             name = os.path.basename(str(d.get("name") or "문서.pdf"))
             if not name.lower().endswith(".pdf"):
@@ -6025,7 +6085,7 @@ class App:
             if t == "image":
                 self._thumb_queue.append((pic, path, mtime, T))  # 사진은 미리보기
             else:  # 문서는 그 프로그램의 큰 아이콘
-                img = self.big_icon(path, int(T * 0.55))
+                img = self.big_icon(path, int(T * 0.55)) if t != "folder" else None
                 if img is not None:
                     pic.config(image=img)
                     pic.image = img
@@ -6065,7 +6125,7 @@ class App:
         bg, hover = NOTE_BG, HOVER_BG
         row = tk.Frame(parent, bg=bg, cursor="hand2")
         row.pack(fill="x", padx=6, pady=1)
-        img = self.file_icon(path)
+        img = self.file_icon(path) if t != "folder" else None
         if img is not None:  # 그 파일을 여는 프로그램의 아이콘
             ic = tk.Label(row, image=img, bg=bg)
             ic.image = img
@@ -6713,7 +6773,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.5"
+VERSION = "4.6"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
