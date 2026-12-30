@@ -4335,6 +4335,8 @@ class App:
         except Exception:
             log_error(traceback.format_exc())
         apply_autostart(self.autostart_on())          # 자동 실행 등록을 지금 exe 위치로 맞춤
+        if IS_WIN:
+            root.after(8000, lambda: ask_cleanup(self, True))   # 옛날 체크리스트가 남아 있으면 정리할지 물어봄
         self.tray = Tray()
         self.hidden = False
         if IS_WIN:
@@ -6291,6 +6293,9 @@ class SettingsWindow(tk.Toplevel):
         tk.Label(foot, text=f"버전 {VERSION}  ·  변경 내용은 자동 저장됩니다", bg=BG, fg=MUTED,
                  font=(FONT, 9)).pack(side="left")
         if IS_WIN:
+            tk.Button(foot, text="🧹 옛날 버전 정리", command=lambda: ask_cleanup(self.app, False), bg=INPUT_BG, fg=TEXT,
+                      relief="flat", font=(FONT, 9), padx=8, pady=2, cursor="hand2").pack(side="left", padx=(10, 0))
+        if IS_WIN:
             self.auto_var = tk.BooleanVar(value=self.app.autostart_on())
             tk.Checkbutton(foot, text="컴퓨터 켜면 자동 실행", variable=self.auto_var,
                            command=lambda: self.app.set_autostart(self.auto_var.get()),
@@ -6773,7 +6778,7 @@ class SettingsWindow(tk.Toplevel):
 APP_ID = "DocChecklist"
 EXE_NAME = "DocChecklist.exe"
 SHORTCUT_NAME = "문서 체크리스트"
-VERSION = "4.6"
+VERSION = "4.7"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DocChecklist"
 NO_WINDOW = 0x08000000  # 검은 창 없이 실행
 
@@ -6851,6 +6856,194 @@ def unregister_uninstall():
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     except OSError:
         pass
+
+
+# ================================================================ 옛날 체크리스트 정리 (옛날 exe·바로가기)
+def _recycle(path):
+    """휴지통으로 보내기 (되살릴 수 있게) → True/False"""
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+    op = SHFILEOPSTRUCTW(None, 3, path + "\0", None, 0x40 | 0x10 | 0x04 | 0x400, False, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not os.path.exists(path)
+
+
+def find_old_copies():
+    """이 PC에 남아 있는 옛날 체크리스트 → [{"k": "file"|"lnk"|"uninst", "p": 경로, "t": 설명}]
+    지금 실행 중인 프로그램·체크리스트 내용(checklist_data.json)은 절대 넣지 않음"""
+    import re as _re
+    out = []
+    if not (IS_WIN and getattr(sys, "frozen", False)):
+        return out
+    me = os.path.normcase(os.path.abspath(sys.executable))
+    home = os.path.expanduser("~")
+    try:
+        r = run_ps("[Environment]::GetFolderPath('Desktop'); [Environment]::GetFolderPath('Programs');"
+                   " [Environment]::GetFolderPath('MyDocuments')")
+        known = [x.strip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+    except Exception:
+        known = []
+    desk = known[0] if known else os.path.join(home, "Desktop")
+    roots = [(desk, 2), (os.path.join(home, "Desktop"), 2), (os.path.join(home, "Downloads"), 2),
+             (known[2] if len(known) > 2 else os.path.join(home, "Documents"), 1), (install_dir(), 0)]
+    pat = _re.compile(r"(?i)^(docchecklist|문서\s*체크리스트|체크리스트).*\.(exe|zip)$")
+    seen = set()
+
+    def walk(d, depth):
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    try:
+                        if e.is_file() and pat.match(e.name):
+                            fp = os.path.normcase(os.path.abspath(e.path))
+                            if fp != me and fp not in seen:
+                                seen.add(fp)
+                                st = e.stat()
+                                if st.st_size > 3 * 1024 * 1024:          # 진짜 프로그램 크기만
+                                    out.append({"k": "file", "p": e.path,
+                                                "t": f"다른 곳에 남은 체크리스트 프로그램 · {time.strftime('%Y-%m-%d', time.localtime(st.st_mtime))}"})
+                        elif depth > 0 and e.is_dir(follow_symlinks=False) and not e.name.startswith((".", "$")):
+                            walk(e.path, depth - 1)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+    for d, depth in roots:
+        if d and os.path.isdir(d):
+            walk(d, depth)
+    # 바로가기: 이름에 '체크리스트'가 있고 지금 프로그램이 아닌 exe를 가리키는 것
+    try:
+        dirs = [desk, os.path.join(home, "Desktop")] + ([known[1]] if len(known) > 1 else [])
+        script = "$ws = New-Object -ComObject WScript.Shell; foreach ($d in @(" + ",".join(ps_str(x) for x in dirs) + ")) {" \
+                 " Get-ChildItem -LiteralPath $d -Filter '*체크리스트*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {" \
+                 " $_.FullName + '|' + $ws.CreateShortcut($_.FullName).TargetPath } }"
+        r = run_ps(script)
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            if "|" not in line:
+                continue
+            lnk, tgt = line.strip().split("|", 1)
+            if os.path.normcase(os.path.abspath(lnk)) in seen:
+                continue
+            seen.add(os.path.normcase(os.path.abspath(lnk)))
+            if tgt.lower().endswith(".exe") and os.path.normcase(os.path.abspath(tgt)) != me:
+                out.append({"k": "lnk", "p": lnk, "t": "옛날 프로그램으로 가는 바로가기" if os.path.exists(tgt) else "없는 프로그램으로 가는 바로가기"})
+    except Exception:
+        log_error(traceback.format_exc())
+    # Windows '앱 제거' 목록에 남은 옛날 설치
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
+            loc = winreg.QueryValueEx(k, "DisplayIcon")[0]
+        if os.path.normcase(os.path.abspath(loc)) != me:
+            out.append({"k": "uninst", "p": loc, "t": "Windows '앱 제거' 목록의 옛날 설치 기록"})
+    except (OSError, TypeError, ValueError):
+        pass
+    return out
+
+
+def clean_old_copies(items):
+    """골라 둔 것 정리 → (정리한 수, 못 한 것 [(경로, 이유)])"""
+    done, fail = 0, []
+    for it in items:
+        try:
+            if it["k"] in ("file", "lnk"):
+                if _recycle(it["p"]):
+                    done += 1
+                else:
+                    fail.append((it["p"], "켜져 있거나 막혀 있어요"))
+            elif it["k"] == "uninst":
+                unregister_uninstall()
+                done += 1
+        except Exception as e:
+            fail.append((it["p"], str(e)))
+    if any(it["k"] == "lnk" for it in items):      # 바탕화면·시작 메뉴 바로가기는 지금 프로그램으로 다시 만들어 둠
+        try:
+            make_shortcuts(sys.executable)
+        except Exception:
+            log_error(traceback.format_exc())
+    return done, fail
+
+
+class CleanupWindow(tk.Toplevel):
+    """🧹 옛날 체크리스트 정리 창"""
+
+    def __init__(self, app, items, auto=False):
+        super().__init__(app.root)
+        self.app, self.items = app, items
+        self.title("옛날 체크리스트 정리")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        tk.Label(self, text="🧹 옛날 체크리스트 정리", bg=BG, fg=TEXT, font=(FONT, 13, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
+        tk.Label(self, text=("이 PC에 예전 버전 체크리스트가 남아 있어요. 켜지면 폰 연동을 방해해요.\n" if auto else "") +
+                 "골라서 휴지통으로 보내요. (휴지통에서 되살릴 수 있어요)\n지금 쓰는 프로그램과 체크리스트 내용은 건드리지 않아요.",
+                 bg=BG, fg=MUTED, font=(FONT, 9), justify="left").pack(anchor="w", padx=16)
+        box = tk.Frame(self, bg=PANEL if "PANEL" in globals() else BG)
+        box.pack(fill="both", padx=16, pady=10)
+        self.vars = []
+        for it in items:
+            v = tk.BooleanVar(value=True)
+            self.vars.append(v)
+            row = tk.Frame(box, bg=BG)
+            row.pack(fill="x", pady=2)
+            tk.Checkbutton(row, variable=v, bg=BG, activebackground=BG, selectcolor=INPUT_BG,
+                           highlightthickness=0, bd=0).pack(side="left", anchor="n")
+            tx = tk.Frame(row, bg=BG)
+            tx.pack(side="left", fill="x")
+            tk.Label(tx, text=it["t"], bg=BG, fg=TEXT, font=(FONT, 10, "bold"), anchor="w").pack(fill="x")
+            tk.Label(tx, text=it["p"], bg=BG, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=520, justify="left").pack(fill="x")
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x", padx=16, pady=(0, 14))
+        tk.Button(bar, text="휴지통으로 보내기", command=self.go, bg=ACCENT, fg="white", relief="flat",
+                  font=(FONT, 10, "bold"), padx=14, pady=6, cursor="hand2").pack(side="right")
+        tk.Button(bar, text="다음에" if auto else "닫기", command=self.later, bg=INPUT_BG, fg=TEXT, relief="flat",
+                  font=(FONT, 10), padx=14, pady=6, cursor="hand2").pack(side="right", padx=8)
+        self.auto = auto
+        self.transient(app.root)
+        self.lift()
+        self.focus_force()
+
+    def later(self):
+        if self.auto:      # 같은 목록이면 다시 묻지 않기
+            self.app.store.settings["cleanup_skip"] = sorted(x["p"] for x in self.items)
+            self.app.store.save()
+        self.destroy()
+
+    def go(self):
+        pick = [it for it, v in zip(self.items, self.vars) if v.get()]
+        done, fail = clean_old_copies(pick)
+        msg = f"{done}개 정리했어요. (휴지통에서 되살릴 수 있어요)"
+        if any(it["k"] == "lnk" for it in pick):
+            msg += "\n바탕화면의 [문서 체크리스트] 아이콘은 지금 프로그램으로 다시 만들어 뒀어요."
+        if fail:
+            msg += "\n\n못 지운 것:\n" + "\n".join(f"· {os.path.basename(p)} ({why})" for p, why in fail[:8])
+            msg += "\n\n옛날 체크리스트가 켜져 있으면, 작업표시줄 트레이에서 종료한 뒤 다시 해 주세요."
+        messagebox.showinfo("옛날 체크리스트 정리", msg, parent=self)
+        self.destroy()
+
+
+def ask_cleanup(app, auto):
+    """뒤에서 찾아보고, 있으면 정리 창 띄우기 (auto: 켤 때 자동으로)"""
+    def scan():
+        try:
+            items = find_old_copies()
+        except Exception:
+            log_error(traceback.format_exc())
+            items = []
+
+        def show():
+            if not items:
+                if not auto:
+                    messagebox.showinfo("옛날 체크리스트 정리", "정리할 옛날 체크리스트가 없어요. 깨끗해요! 👍", parent=app.root)
+                return
+            if auto and app.store.settings.get("cleanup_skip") == sorted(x["p"] for x in items):
+                return
+            CleanupWindow(app, items, auto)
+        app.root.after(0, show)
+    threading.Thread(target=scan, daemon=True).start()
 
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
